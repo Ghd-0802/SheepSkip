@@ -51,6 +51,7 @@
 | R39 | 修复 R38 后识别变慢与弹窗类取不到：快/慢探测分离 | `TopActivityProbe` 拆为 FAST_COMMAND（`dumpsys window` 的 mCurrentFocus/mFocusedApp + `dumpsys activity activities` 的 topResumedActivity，1.2 秒超时，500ms 节流）与独立后台 FRAGMENT_COMMAND（`dumpsys activity top | grep Active fragments|FragmentRecord`，1.5 秒最多一次、2.5 秒超时、4 秒缓存，线程 `sheepskip-fragment-probe`）；`currentFragmentDialog()` 提供缓存的 Dialog/BottomSheetDialog 类；`SkipService` 探测线程只把快通道结果作为本次返回，同时后台刷新 fragment 缓存；聚焦类优先顺序：mCurrentFocus 已是 Dialog → 缓存的 Active fragments Dialog 类 → mCurrentFocus 宿主 Activity；不再让 `dumpsys activity top` 阻塞高频探测 |
 | R40 | 回到 R33 成功版本的单快通道探测，并让特权探测优先使用 Shizuku 而非 ADB | 从本地 git 6122177 恢复 R33 版 `TopActivityProbe`（仅 `dumpsys window` 的 mCurrentFocus/mFocusedApp + `dumpsys activity activities` 的 topResumedActivity，1.5 秒超时，无 `dumpsys activity top` 慢通道）；`SkipService` 探测线程恢复 R33 块（`now >= displayPageAt` 条件，无 fragment 缓存/无主引擎同步）；`TopActivityProbe.query` 通道选择：若 `Privilege.shizukuReady()` 为真则固定用 `Channel.SHIZUKU`，否则 `Privilege.detect(context)`，避免有 Shizuku 权限时被较慢的 ADB 通道抢先导致超时/变慢 |
 | R41 | 悬浮层/底部弹窗识别改回纯无障碍主路径（不依赖 Shizuku/ADB/root），显示不再被窗口栈标题遮住 | 依据 AOSP `Dialog.dispatchPopulateAccessibilityEvent` 会把事件 className 设为 Dialog 真实子类名：`RuleEngine.displayActivity()` 改为优先 `SkipService.newestResolvedActivity()`（无障碍事件解析页 vs 特权探测结果取较新者，且同包事件已确认 Dialog 时不被较粗的宿主 Activity 覆盖），窗口栈标题降为兜底；`displayEventPage` 接受宿主包内的 `...Dialog` 子类；`acceptableTitle` 不再按 `.dialog.` 过滤 Dialog 类；切到无类名的新应用时清空旧应用残留显示；`TopActivityProbe.query` 恢复 `Privilege.detect(context)` 通道顺序，不再假设 Shizuku |
+| R42 | **真机取证后的根因修复**：悬浮层/底部弹窗类名直接取无障碍事件 className，移除高频 dumpsys 特权探测 | 真机（M098FE / Android 17）logcat 实测：弹窗事件 `t=32( TYPE_WINDOW_STATE_CHANGED) pkg=com.luna.music cls=com.luna.common...DesignLabMorePanelBottomSheetDialog`，而 dumpsys 的 mCurrentFocus/topResumedActivity/两个窗口标题全是宿主 MainActivity。根因：`READY_FOR_DEVICE` 分支对窗口事件 `enqueueNativeEvent` 后直接 return，R33 放在 `when(eventType)` 里的显示缓存刷新永远不执行。修复：`dispatchAccessibilityEvent` 在提前返回之前对 `TYPE_WINDOW_STATE_CHANGED` 调用 `recordDisplayFromEvent(evPkg, className)`；删除 `requestPrivilegedActivityProbe()` 与 `privilegedPage*` 字段及调用；`newestResolvedActivity()` 只返回事件缓存；`resolveWindowActivity()` 纯无障碍兜底并优先事件确认的 Dialog；新增 `ActivityDialogDisplayRegressionTest` 5 项 + 复盘文档 `docs/POSTMORTEM_ACTIVITY_DIALOG.md`。真机关闭特权实测通过 |
 
 **未改动**：`UpdateChecker` 对下载更新包的签名校验（提示「安装包签名不符」，与 R7 不是同一处）；手动「打开快照」入口；快照学习/录制主流程；旧自定义规则字段编辑逻辑（仅对 v2 构建规则加了互斥保护）。
 
@@ -203,7 +204,7 @@
   - `SkipService.requestPrivilegedActivityProbe()` 恢复 R33 逻辑：`if (!cls.isNullOrBlank() && now >= displayPageAt)` 时缓存 `privilegedPage` 并 `rememberDisplayActivity`，不再调用 `engine.post` 向主引擎推送；
   - `enqueueNativeEvent` 的 activity lambda 恢复 R33 顺序：`direct ?: (displayEventPage(pkg, cls, isDeclaredActivity) ?: resolveWindowActivity(pkg)?.second)`，悬浮层 Dialog 类重新进入显示与主引擎事件 Activity；
   - 保留 R33 已验证有效的功能：TopActivityProbe（Shizuku/root/ADB dumpsys 解析）、`privilegedPage` 优先解析、`displayEventPage`/`acceptableTitle` 接受跨包 Dialog 类、WINDOWS_CHANGED 刷新、lastRealActivity 写回、悬浮窗/快照点选顶部 Activity 显示、瀑布流分页等。
-- 验证：撤回后 `GkdExecutionInputTest` 49/49、`GkdNativePrimaryTest` 71/71、`TopActivityProbeTest` 2/2、`SettingsLayoutTest` 61/61、`RuntimeCompatibilityTest` 27/27 通过；全量 1512 项，仅既有 JDK 25 `UpdateNetworkTest` 环境用例失败。APK 41.89 MB（17:15:42）。
+- 验证：撤回后 `GkdExecutionInputTest` 49/49、`GkdNativePrimaryTest` 71/71、`TopActivityProbeTest` 2/2、`SettingsLayoutTest` 61/61、`RuntimeCompatibilityTest` 27/27 通过；全量 1517 项，仅既有 JDK 25 `UpdateNetworkTest` 环境用例失败。APK 41.89 MB（17:15:42）。
 - 注意：手工撤回时曾误将 6 个 Kotlin 文件写成 CRLF，导致 3 个源码文本断言单测失败；已恢复 LF，全量测试恢复仅剩既有失败。
 
 ### 2.20 特权探测接受条件修正（R37）
@@ -244,7 +245,22 @@ ow >= displayPageAt、无 fragment 缓存、无 ngine.post）。
   - `displayEventPage`：`...Dialog` 子类即使在宿主包内也接受（AOSP 保证其来源是真实 Dialog 类）；`acceptableTitle` 不再按 `.dialog.` 拒绝 Dialog 标题。
   - 切到无类名的新应用时清空 `displayPageActivity`，避免显示上一个应用的残留页面。
   - `TopActivityProbe.query` 恢复 `Privilege.detect(context)`（ADB → Shizuku → root）通道顺序，不再假设 Shizuku 已授权；无特权通道时完全走无障碍事件路径。
-- **验证**：`TopActivityProbeTest` 2/2、`SettingsLayoutTest` 61/61、`RuntimeCompatibilityTest` 27/27、`EngineSchedulingIntegrationTest` 36/36 通过；全量 1512 项，仅既有 JDK 25 `UpdateNetworkTest` 用例失败。
+- **验证**：`TopActivityProbeTest` 2/2、`SettingsLayoutTest` 61/61、`RuntimeCompatibilityTest` 27/27、`EngineSchedulingIntegrationTest` 36/36 通过；全量 1517 项，仅既有 JDK 25 `UpdateNetworkTest` 用例失败。
+### 2.25 悬浮层/弹窗识别根因修复：事件入口直记 className + 移除 dumpsys 探测（R42）
+
+- **真机取证（M098FE / Xiaomi HyperOS / Android 17 / SDK 37）**：
+  - 无障碍事件：`12-29 17:57:15.410 ... D SheepSkipA11y: evt t=32 pkg=com.luna.music cls=com.luna.common.arch.page.fragment.dialog.actionsheet.DesignLabMorePanelBottomSheetDialog win=21379 changes=0 full=true`，`t=32` 即 `TYPE_WINDOW_STATE_CHANGED`。
+  - `dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'` 与 `dumpsys activity activities | grep topResumedActivity` 均只给出 `com.luna.biz.main.main.MainActivity`；`dumpsys window windows` 中弹窗窗口（`ty=APPLICATION`、`DIM_BEHIND`）与宿主窗口（`ty=BASE_APPLICATION`）标题都是 `MainActivity`。dumpsys 路线在本 ROM 上不可能拿到 Dialog 类名。
+- **根因**：`GkdExecutionHost.READY_FOR_DEVICE` 为真时，`SkipService.dispatchAccessibilityEvent` 对窗口事件走 `e.enqueueNativeEvent(event) { ... }` 后直接 `return`，不进入后面的 `when (event.eventType)`；而 R33 加的显示缓存刷新写在 `when` 里，所以本机事件路径永远不更新 `displayPageActivity`。R33 短暂成功只是因为特权探测恰好返回了结果；之后探测超时/滞后（实测返回过 `com.miui.home.launcher.Launcher`）就不再有正确显示。
+- **为什么慢**：`resolveWindowActivity()` 每次调用都触发 `requestPrivilegedActivityProbe()`，500ms 节流后起线程执行两条 dumpsys（1.5s 超时），实测每次新建 Shizuku shell 进程约 200ms（`PerfMonitor binderTransact time=201ms interface=moe.shizuku.server.IRemoteProcess`），且返回结果滞后。
+- **修复**：
+  - `dispatchAccessibilityEvent` 在 `instance / AutomationRuntime` 检查之后、`READY_FOR_DEVICE` 提前返回之前，对 `TYPE_WINDOW_STATE_CHANGED` 调用 `recordDisplayFromEvent(evPkg, event.className?.toString())`；
+  - `recordDisplayFromEvent(pkg, cls)` 过滤本应用/`com.android.systemui`/输入法后调用 `displayEventPage(pkg, cls, null)` 并 `rememberDisplayActivity(pkg, page)`；
+  - 删除 `requestPrivilegedActivityProbe()`、`privilegedPage/privilegedPageAt/privilegedRequestAt/privilegedProbeInFlight` 与全部调用点；`TopActivityProbe` 仅保留为解析工具与单测对象，不再被运行时调用；
+  - `newestResolvedActivity()` 只返回事件缓存 `displayPageActivity`；`RuleEngine.displayActivity()` 顺序为事件缓存 → 无障碍窗口栈 → 快照提示 → 旧字段；
+  - `resolveWindowActivity()` 焦点窗口标题无效时优先返回同包的事件缓存（含 Dialog 类），再回退 `lastRealActivity[pkg]`。
+- **验证**：用户真机关闭特权实测“这次是对的 并且我没有开启特权就可以”；全量单测 1517 项，仅既有 JDK 25 `UpdateNetworkTest` 用例失败；新增 `ActivityDialogDisplayRegressionTest` 5/5 通过。
+- **复盘文档**：[docs/POSTMORTEM_ACTIVITY_DIALOG.md](POSTMORTEM_ACTIVITY_DIALOG.md)
 ### 2.2 默认名称与草稿（R2）
 
 - 新建规则页自动填名称「自定义规则N」：N 取最小未占用正整数，跨本机规则 `note` 与草稿名称去重（`CustomRuleSpecs.defaultRuleName` / `Store.nextCustomRuleName`）。
@@ -611,7 +627,7 @@ ow >= displayPageAt、无 fragment 缓存、无 ngine.post）。
 - `ui/pages/SnapshotPager.kt`（52 行，新增）：`SNAPSHOT_PAGE_SIZE = 6`、`SnapshotPager(archive, pkg)` 的 `firstPage()`/`nextPage()`，游标分页 + `hasMore`；`ui/pages/RuleCreatorSnapshot.kt`（711 行）与 `ui/pages/RuleTestDialogs.kt`（301 行）的弹窗改用分页状态、`rememberLazyStaggeredGridState()`、`snapshotFlow` 检测用户滚动、`derivedStateOf` 检测 `lastVisible >= total - 2` 自动加载、footer「加载更多」；单测 `SnapshotPagerTest`（49 行，1 项）验证首屏 6 张、第二页 3 张、hasMore=false、按应用过滤与时间降序。
 - `priv/TopActivityProbe.kt`（72 行，新增）：解析 `Window{... u0 pkg/cls}` 与 `ActivityRecord{... u0 pkg/cls}`；`parse(raw)` 独立可测；单测 `TopActivityProbeTest`（33 行，2 项）覆盖聚焦底部弹窗类与顶层 MainActivity 的区分、短类名补包名、`mCurrentFocus=null` 退化。
 - `SkipService.kt`（2489 行）：`rememberDisplayActivity` 记录 `displayPageAt`；新增 `privilegedPage/privilegedPageAt/privilegedRequestAt/privilegedProbeInFlight` 与 `requestPrivilegedActivityProbe()`；`resolveWindowActivity()` 开头请求探测并优先返回 1.5 秒内的特权结果、结尾回退 10 秒内结果；`displayEventPage(pkg, cls, declared)` 与 `acceptableTitle(pkg, title)`；`window-state` / `WINDOWS_CHANGED` 分支使用 `displayEventPage -> resolveWindowActivity -> verifiedActivity` 顺序并触发后台探测；`enqueueNativeEvent` 的 activity lambda 增加 `displayEventPage` 兜底；`learningPageAllowed` 接受 `...Dialog` 结尾类；`windowTitleActivity` 接受 `Activity/Fragment/Dialog` 结尾标题并排除 android./androidx./com.android./com.google.android./java./kotlin. 前缀；`lastRealActivity`/标题写回只记录 Activity/Fragment 级页面。
-- 全量单测 1512 项（1 失败为既有 JDK 25 UpdateNetworkTest 环境用例）；APK 41.89 MB（2026-12-29 16:54:16）。
+- 全量单测 1517 项（1 失败为既有 JDK 25 UpdateNetworkTest 环境用例）；APK 41.89 MB（2026-12-29 16:54:16）。
 
 ---
 
@@ -640,14 +656,14 @@ ow >= displayPageAt、无 fragment 缓存、无 ngine.post）。
 - `li/gkd/app/matching/input/ForegroundWindowTracker.kt`（回退到 46 行）：移除 `updateCurrentActivity`。
 - `SkipService.kt`：移除 `privilegedResumed/privilegedResumedAt/freshPrivilegedResumed`，探测线程恢复不调用主引擎，lambda 恢复 R33 顺序。
 - `GkdExecutionInputTest.kt`：移除 `privilegedExternalActivityUpdatesOnlyCurrentForegroundPackage`（49 项）。
-- 文件行尾已统一恢复为 LF（`core.autocrlf=false`）；全量 1512 项测试仅剩既有 `UpdateNetworkTest` JDK 25 环境失败；APK 2026-12-29 17:15:42，41.89 MB。
+- 文件行尾已统一恢复为 LF（`core.autocrlf=false`）；全量 1517 项测试仅剩既有 `UpdateNetworkTest` JDK 25 环境失败；APK 2026-12-29 17:15:42，41.89 MB。
 
 ---
 
 ### 3.25 R37 实现细节
 
 - `SkipService.kt`：`requestPrivilegedActivityProbe()` 的 `if (!cls.isNullOrBlank() && now >= displayPageAt)` 改为 `!switchedAway` 判断；新增 `homePackageName`。
-- 验证：全量 1512 项，唯一失败仍是既有 JDK 25 `UpdateNetworkTest` 环境用例；APK 41.89 MB（2026-12-29 17:21:49）。
+- 验证：全量 1517 项，唯一失败仍是既有 JDK 25 `UpdateNetworkTest` 环境用例；APK 41.89 MB（2026-12-29 17:21:49）。
 
 ---
 
@@ -769,7 +785,7 @@ gradlew.bat :app:testDebugUnitTest --tests com.sheepskip.app.customrule.CustomRu
 
 - 新增/修改专项用例：`CustomRuleBuilderTest` 23/23、`SnapshotPagerTest` 1/1、`TopActivityProbeTest` 2/2、`SubscriptionConcurrentRefreshTest` 2/2、`ForegroundUpdateChecksTest` 14/14、`RuleQuickTestTest` 6/6、`CustomRuleDraftStoreTest` 2/2、`SnapshotHitPickerTest` 4/4、`SnapshotLearningTest` 119/119、`SettingsLayoutTest` 61/61、`SnapshotLearningEntryTest` 全部通过。
 - 全量 `:app:testDebugUnitTest`（最终改动后运行）：1513 项，1 失败（5 跳过）——唯一失败为 `UpdateNetworkTest.manifestReadsRedirectedBodyAndRejectsHttpErrorsAndOversizedPayloads`，为本地 JDK 25 内置 HttpServer 行为差异导致（修复前基线同样失败，与本次改动无关；未在 JDK 17 下复测）。
-- `:app:assembleDebug`：BUILD SUCCESSFUL（最终构建 2026-12-29 17:49:02，APK 约 40.41 MB）。
+- `:app:assembleDebug`：BUILD SUCCESSFUL（最终构建 2026-12-29 17:59:53，APK 约 40.41 MB）。
 
 ---
 

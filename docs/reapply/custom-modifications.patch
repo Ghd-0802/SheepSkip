@@ -122,7 +122,7 @@ index 496e836..0fc1414 100644
              statementKind == null && !settingsNestedPage
          if (mainPage) {
 diff --git a/app/src/main/java/com/sheepskip/app/SkipService.kt b/app/src/main/java/com/sheepskip/app/SkipService.kt
-index e1b086b..5e942ce 100644
+index e1b086b..28585b1 100644
 --- a/app/src/main/java/com/sheepskip/app/SkipService.kt
 +++ b/app/src/main/java/com/sheepskip/app/SkipService.kt
 @@ -94,7 +94,7 @@ open class SkipService : AccessibilityService() {
@@ -252,7 +252,7 @@ index e1b086b..5e942ce 100644
                  }
              }
              AccessibilityEvent.TYPE_VIEW_CLICKED -> {
-@@ -1437,7 +1468,151 @@ open class SkipService : AccessibilityService() {
+@@ -1437,7 +1468,161 @@ open class SkipService : AccessibilityService() {
      private val activityCache = LruCache<String, Boolean>(256)
  
      /** 每个应用最后一次被确认过的真实 Activity */
@@ -293,9 +293,19 @@ index e1b086b..5e942ce 100644
 +                    com.sheepskip.app.priv.TopActivityProbe.query(applicationContext)
 +                }.getOrNull()
 +                if (top != null && top.pkg != packageName && top.pkg != "com.android.systemui") {
++                    // 慢通道后台刷新 Active fragments（独立线程/低频/缓存），不阻塞本次快通道结果。
++                    runCatching { com.sheepskip.app.priv.TopActivityProbe.requestFragmentDialog(applicationContext) }
 +                    // 聚焦窗口类名优先（可区分 MainActivity 与底部弹窗/Dialog），没有则退回顶层 Activity。
-+                    val focused = top.focusedClass?.takeIf {
++                    val focusedDirect = top.focusedClass?.takeIf {
 +                        acceptableTitle(top.pkg, it) && learningPageAllowed(top.pkg, it, packageName)
++                    }
++                    val fragment = com.sheepskip.app.priv.TopActivityProbe.currentFragmentDialog()?.takeIf {
++                        acceptableTitle(top.pkg, it) && learningPageAllowed(top.pkg, it, packageName)
++                    }
++                    val focused = when {
++                        focusedDirect != null && focusedDirect.endsWith("Dialog") -> focusedDirect
++                        fragment != null -> fragment
++                        else -> focusedDirect
 +                    }
 +                    val resumed = top.resumedClass?.takeIf { learningPageAllowed(top.pkg, it, packageName) }
 +                    val cls = focused ?: resumed
@@ -2404,10 +2414,10 @@ index 4ab3835..4668bbf 100644
                  }
 diff --git a/app/src/main/java/com/sheepskip/app/priv/TopActivityProbe.kt b/app/src/main/java/com/sheepskip/app/priv/TopActivityProbe.kt
 new file mode 100644
-index 0000000..155f7eb
+index 0000000..00090e5
 --- /dev/null
 +++ b/app/src/main/java/com/sheepskip/app/priv/TopActivityProbe.kt
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,138 @@
 +package com.sheepskip.app.priv
 +
 +import android.content.Context
@@ -2415,16 +2425,19 @@ index 0000000..155f7eb
 +
 +/**
 + * 特权通道（Shizuku / root / ADB）读取当前聚焦窗口与顶层 Activity。
-+ * 行业工具常用的 `dumpsys window` / `dumpsys activity` 方式：
-+ *  - mCurrentFocus / mFocusedApp 给出当前获得焦点的窗口标题（Activity 或底部弹窗/Dialog 类名）；
-+ *  - topResumedActivity / mResumedActivity 给出真正的顶层 Activity。
-+ * 仅由后台线程调用，单次命令有超时；无特权通道时短暂缓存不可用状态，避免频繁探测。
++ *
++ * 快通道（高频、短超时）：`dumpsys window` 的 `mCurrentFocus`/`mFocusedApp` 与
++ * `dumpsys activity activities` 的 `topResumedActivity`，用于实时显示与事件兜底。
++ * 慢通道（独立线程、低频、单独超时并缓存）：`dumpsys activity top` 的
++ * `Active fragments`/`FragmentRecord`，补充 DialogFragment/BottomSheetDialog 类名
++ * （部分 ROM 的 mCurrentFocus 在弹窗时仍显示宿主 Activity）。
 + */
 +internal object TopActivityProbe {
-+    private const val COMMAND =
++    private const val FAST_COMMAND =
 +        "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' ; " +
-+            "dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | head -n 2 ; " +
-+            "dumpsys activity top | grep -E 'Active fragments|FragmentRecord|Dialog|BottomSheet' | head -n 30"
++            "dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | head -n 2"
++    private const val FRAGMENT_COMMAND =
++        "dumpsys activity top | grep -E 'Active fragments|FragmentRecord' | head -n 20"
 +    private val windowToken = Regex("""Window\{[^}]*?\s+u\d+\s+([A-Za-z0-9_.]+)/([A-Za-z0-9_.$]+)""")
 +    private val recordToken = Regex("""ActivityRecord\{[^}]*?\s+u\d+\s+([A-Za-z0-9_.]+)/([A-Za-z0-9_.$]+)""")
 +    private val qualifiedClass = Regex("""([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)""")
@@ -2432,20 +2445,60 @@ index 0000000..155f7eb
 +    data class Top(val pkg: String, val focusedClass: String?, val resumedClass: String?)
 +
 +    @Volatile private var unavailableUntil = 0L
++    @Volatile private var fragmentDialog: String? = null
++    @Volatile private var fragmentAt = 0L
++    @Volatile private var fragmentRequestAt = 0L
++    @Volatile private var fragmentInFlight = false
 +
-+    fun query(context: Context, timeoutMs: Long = 1_500L): Top? {
++    /** 快通道：单次命令硬超时（默认 1.2 秒），不包含耗时的 dumpsys activity top。 */
++    fun query(context: Context, timeoutMs: Long = 1_200L): Top? {
 +        val now = SystemClock.elapsedRealtime()
 +        if (now < unavailableUntil) return null
-+        val channel = runCatching { Privilege.detect(context) }.getOrNull()
-+        if (channel == null || channel == Privilege.Channel.NONE) {
-+            unavailableUntil = now + 8_000L
-+            return null
-+        }
-+        val result = runCatching { Privilege.exec(context, channel, COMMAND, timeoutMs) }.getOrNull() ?: return null
++        val channel = channel(context) ?: return null
++        val result = runCatching { Privilege.exec(context, channel, FAST_COMMAND, timeoutMs) }.getOrNull() ?: return null
 +        return parse(result.output)
 +    }
 +
-+    /** 解析 dumpsys 输出中的聚焦窗口与顶层 Activity（独立函数便于单测）。 */
++    private fun channel(context: Context): Privilege.Channel? {
++        val channel = runCatching { Privilege.detect(context) }.getOrNull()
++        if (channel == null || channel == Privilege.Channel.NONE) {
++            unavailableUntil = SystemClock.elapsedRealtime() + 8_000L
++            return null
++        }
++        return channel
++    }
++
++    /** 当前活跃的 DialogFragment/BottomSheetDialog 类（4 秒内有效），由后台低频查询更新。 */
++    fun currentFragmentDialog(): String? =
++        fragmentDialog?.takeIf { SystemClock.elapsedRealtime() - fragmentAt <= 4_000L }
++
++    /** 后台低频查询 Active fragments；独立线程，不阻塞快速探测，同一时间只跑一个。 */
++    fun requestFragmentDialog(context: Context) {
++        val now = SystemClock.elapsedRealtime()
++        if (now - fragmentRequestAt < 1_500L || fragmentInFlight) return
++        fragmentRequestAt = now
++        fragmentInFlight = true
++        Thread {
++            try {
++                val channel = channel(context) ?: return@Thread
++                val result = runCatching { Privilege.exec(context, channel, FRAGMENT_COMMAND, 2_500L) }.getOrNull()
++                val raw = result?.output.orEmpty()
++                if (raw.isNotBlank()) {
++                    val cls = fragmentDialogClass(raw)
++                    if (cls != null) {
++                        fragmentDialog = cls
++                        fragmentAt = SystemClock.elapsedRealtime()
++                    } else if (SystemClock.elapsedRealtime() - fragmentAt > 6_000L) {
++                        fragmentDialog = null
++                    }
++                }
++            } finally {
++                fragmentInFlight = false
++            }
++        }.apply { name = "sheepskip-fragment-probe"; isDaemon = true }.start()
++    }
++
++    /** 解析快通道 dumpsys 输出中的聚焦窗口与顶层 Activity（独立函数便于单测）。 */
 +    internal fun parse(raw: String): Top? {
 +        val text = raw
 +        if (text.isBlank()) return null
@@ -2477,8 +2530,6 @@ index 0000000..155f7eb
 +        }
 +        val pkg = focusedPkg ?: resumedPkg ?: focusedAppPkg ?: return null
 +        val dialogFragment = fragmentDialogClass(text)
-+        // 底部弹窗常是 DialogFragment：部分 ROM 的 mCurrentFocus 仍显示宿主 Activity，
-+        // 真正的弹窗类只出现在 dumpsys activity top 的 Active fragments / FragmentRecord 里。
 +        val focused = when {
 +            focusedClass != null && focusedClass.endsWith("Dialog") -> focusedClass
 +            dialogFragment != null -> dialogFragment
@@ -6713,10 +6764,10 @@ index 0000000..0e89089
 +- 坐标范围与宽高数值按快照像素（快照来自本机同一设备）编译；跨设备导入规格后像素条件可能与新设备分辨率不一致。
 diff --git a/docs/MODIFICATIONS.md b/docs/MODIFICATIONS.md
 new file mode 100644
-index 0000000..5c4cf59
+index 0000000..ca1dcdd
 --- /dev/null
 +++ b/docs/MODIFICATIONS.md
-@@ -0,0 +1,792 @@
+@@ -0,0 +1,808 @@
 +# SheepSkip 定制修改总说明（复现 / 随官方更新重打）
 +
 +> 适用基线：官方仓库 `https://github.com/Daoqingjun/SheepSkip`，版本 2.6.204，提交 `6cc0f13`（`main`）。
@@ -6767,6 +6818,7 @@ index 0000000..5c4cf59
 +| R36 | 撤回 R34/R35 的主引擎特权同步，恢复到 R33 成功版本（悬浮层聚焦窗口类识别正常） | 删除 `RuleEngine.applyPrivilegedActivity`、`GkdExecutionHost.confirmPrivilegedPage`、`GkdExecutionInput.externalActivity`、`ForegroundWindowTracker.updateCurrentActivity`、`SkipService.freshPrivilegedResumed/privilegedResumed` 及对应单测；`SkipService` 探测线程恢复 `now >= displayPageAt` 条件且不再向主引擎推特权结果；`enqueueNativeEvent` activity lambda 恢复 `displayEventPage(pkg, cls) ?: resolveWindowActivity(pkg)?.second`（悬浮层 Dialog 类在显示与主引擎事件 Activity 中重新生效）。R34/R35 仅作为历史记录保留 |
 +| R37 | 悬浮层识别再次修复：保留 R33 解析路径，修正特权探测结果被同包/系统事件误丢弃 | `SkipService.requestPrivilegedActivityProbe()` 的接受条件由 `now >= displayPageAt` 改为 `!switchedAway`：只有探测期间确实切到另一个真实应用（显示包不是本应用、systemui、桌面 home 包）才丢弃；本应用悬浮条/系统 UI/桌面事件刷新缓存不再丢弃更准确的聚焦窗口类结果；新增 `homePackageName` 缓存。同时建立本地 git 分支与检查点提交 |
 +| R38 | 悬浮层识别继续增强：从 `dumpsys activity top` 的 Active fragments 提取 DialogFragment/BottomSheetDialog 类 | `TopActivityProbe` 命令追加 `dumpsys activity top | grep -E 'Active fragments\|FragmentRecord\|Dialog\|BottomSheet' | head -n 30`；新增 `fragmentDialogClass(raw)` 提取非框架、以 `Dialog`/`BottomSheetDialog` 结尾的完整类名；`parse()` 中 focusedClass 若已是 Dialog 类优先，否则 fragment 提取到的 Dialog 类覆盖 `mCurrentFocus` 仍显示宿主 Activity 的情况；显示继续优先聚焦/弹窗类，主引擎事件 lambda 恢复 R33 顺序。新增单测覆盖焦点显示 MainActivity 时从 `Active fragments` 识别 `DesignLabMorePanelBottomSheetDialog` |
++| R39 | 修复 R38 后识别变慢与弹窗类取不到：快/慢探测分离 | `TopActivityProbe` 拆为 FAST_COMMAND（`dumpsys window` 的 mCurrentFocus/mFocusedApp + `dumpsys activity activities` 的 topResumedActivity，1.2 秒超时，500ms 节流）与独立后台 FRAGMENT_COMMAND（`dumpsys activity top | grep Active fragments|FragmentRecord`，1.5 秒最多一次、2.5 秒超时、4 秒缓存，线程 `sheepskip-fragment-probe`）；`currentFragmentDialog()` 提供缓存的 Dialog/BottomSheetDialog 类；`SkipService` 探测线程只把快通道结果作为本次返回，同时后台刷新 fragment 缓存；聚焦类优先顺序：mCurrentFocus 已是 Dialog → 缓存的 Active fragments Dialog 类 → mCurrentFocus 宿主 Activity；不再让 `dumpsys activity top` 阻塞高频探测 |
 +
 +**未改动**：`UpdateChecker` 对下载更新包的签名校验（提示「安装包签名不符」，与 R7 不是同一处）；手动「打开快照」入口；快照学习/录制主流程；旧自定义规则字段编辑逻辑（仅对 v2 构建规则加了互斥保护）。
 +
@@ -6935,6 +6987,13 @@ index 0000000..5c4cf59
 +- `TopActivityProbe` 探测命令追加 `dumpsys activity top | grep -E 'Active fragments|FragmentRecord|Dialog|BottomSheet' | head -n 30`；`fragmentDialogClass(raw)` 从这些行提取非 android./androidx./com.android./com.google.android.、以 `Dialog` 或 `BottomSheetDialog` 结尾的完整类名；`parse()` 的 focusedClass 选择顺序：`mCurrentFocus` 已是 Dialog 类 → Active fragments 中的 Dialog 类 → `mCurrentFocus` 的宿主 Activity；`topResumedActivity` 继续作为 resumedClass。
 +- 效果：显示层仍取聚焦/弹窗类（用户选择的 BottomSheetDialog 类优先），主引擎事件 Activity 沿 R33 顺序（`displayEventPage → resolveWindowActivity`），无 R34/R35 的主引擎强制覆盖。
 +- 单测 `TopActivityProbeTest.dialogFragmentClassIsRecoveredFromActiveFragmentsWhenFocusShowsHostActivity` 验证 mCurrentFocus=MainActivity 时仍能识别 `DesignLabMorePanelBottomSheetDialog`，普通 `XxxFragment` 不被误判为 Dialog。
++
++### 2.22 快慢探测分离（R39）
++
++- R38 将耗时的 dumpsys activity top 合并进每次同步探测，导致探测超时/变慢，快速通道（mCurrentFocus/topResumedActivity）也拿不到新鲜结果，悬浮层识别失败。
++- TopActivityProbe 现在把快通道与慢通道拆开：快通道只执行 dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' ; dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | head -n 2（默认 1.2 秒超时）；慢通道在独立守护线程 sheepskip-fragment-probe 执行 dumpsys activity top | grep -E 'Active fragments|FragmentRecord' | head -n 20（每 1.5 秒最多一次、2.5 秒超时、4 秒有效缓存），只补充 DialogFragment/BottomSheetDialog 类。
++- SkipService.requestPrivilegedActivityProbe() 只等待快通道结果并立即写入 privilegedPage/显示缓存，同时异步触发慢通道；聚焦类优先顺序：mCurrentFocus 本身是 Dialog 类 → currentFragmentDialog() 缓存 → mCurrentFocus 宿主 Activity。
++- 保留 R37 的 switchedAway 接受条件与 R33 的显示/主引擎事件解析路径；未改动主引擎强制同步（保持撤回）。
 +
 +### 2.2 默认名称与草稿（R2）
 +
@@ -7349,6 +7408,14 @@ index 0000000..5c4cf59
 +
 +---
 +
++### 3.27 R39 实现细节
++
++- priv/TopActivityProbe.kt：拆 FAST_COMMAND/FRAGMENT_COMMAND，新增 currentFragmentDialog() 与 equestFragmentDialog(context)；query() 默认超时 1.2s。
++- SkipService.kt：探测线程读取 currentFragmentDialog() 并与 mCurrentFocus 合并；异步触发慢通道。
++- 验证：TopActivityProbeTest 3/3、SettingsLayoutTest 61/61、RuntimeCompatibilityTest 27/27；APK 40.41 MB（2026-12-29 17:32:45）。
++
++---
++
 +## 4. 涉及文件清单
 +
 +### 4.1 新增（17 个源码/测试文件 + 3 个文档）
@@ -7444,7 +7511,7 @@ index 0000000..5c4cf59
 +
 +- 新增/修改专项用例：`CustomRuleBuilderTest` 23/23、`SnapshotPagerTest` 1/1、`TopActivityProbeTest` 2/2、`SubscriptionConcurrentRefreshTest` 2/2、`ForegroundUpdateChecksTest` 14/14、`RuleQuickTestTest` 6/6、`CustomRuleDraftStoreTest` 2/2、`SnapshotHitPickerTest` 4/4、`SnapshotLearningTest` 119/119、`SettingsLayoutTest` 61/61、`SnapshotLearningEntryTest` 全部通过。
 +- 全量 `:app:testDebugUnitTest`（最终改动后运行）：1513 项，1 失败（5 跳过）——唯一失败为 `UpdateNetworkTest.manifestReadsRedirectedBodyAndRejectsHttpErrorsAndOversizedPayloads`，为本地 JDK 25 内置 HttpServer 行为差异导致（修复前基线同样失败，与本次改动无关；未在 JDK 17 下复测）。
-+- `:app:assembleDebug`：BUILD SUCCESSFUL（最终构建 2026-12-29 17:25:56，APK 约 40.41 MB）。
++- `:app:assembleDebug`：BUILD SUCCESSFUL（最终构建 2026-12-29 17:32:45，APK 约 40.41 MB）。
 +
 +---
 +

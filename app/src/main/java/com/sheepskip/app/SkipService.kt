@@ -1504,9 +1504,19 @@ open class SkipService : AccessibilityService() {
                     com.sheepskip.app.priv.TopActivityProbe.query(applicationContext)
                 }.getOrNull()
                 if (top != null && top.pkg != packageName && top.pkg != "com.android.systemui") {
+                    // 慢通道后台刷新 Active fragments（独立线程/低频/缓存），不阻塞本次快通道结果。
+                    runCatching { com.sheepskip.app.priv.TopActivityProbe.requestFragmentDialog(applicationContext) }
                     // 聚焦窗口类名优先（可区分 MainActivity 与底部弹窗/Dialog），没有则退回顶层 Activity。
-                    val focused = top.focusedClass?.takeIf {
+                    val focusedDirect = top.focusedClass?.takeIf {
                         acceptableTitle(top.pkg, it) && learningPageAllowed(top.pkg, it, packageName)
+                    }
+                    val fragment = com.sheepskip.app.priv.TopActivityProbe.currentFragmentDialog()?.takeIf {
+                        acceptableTitle(top.pkg, it) && learningPageAllowed(top.pkg, it, packageName)
+                    }
+                    val focused = when {
+                        focusedDirect != null && focusedDirect.endsWith("Dialog") -> focusedDirect
+                        fragment != null -> fragment
+                        else -> focusedDirect
                     }
                     val resumed = top.resumedClass?.takeIf { learningPageAllowed(top.pkg, it, packageName) }
                     val cls = focused ?: resumed

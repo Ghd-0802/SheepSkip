@@ -5,16 +5,19 @@ import android.os.SystemClock
 
 /**
  * 特权通道（Shizuku / root / ADB）读取当前聚焦窗口与顶层 Activity。
- * 行业工具常用的 `dumpsys window` / `dumpsys activity` 方式：
- *  - mCurrentFocus / mFocusedApp 给出当前获得焦点的窗口标题（Activity 或底部弹窗/Dialog 类名）；
- *  - topResumedActivity / mResumedActivity 给出真正的顶层 Activity。
- * 仅由后台线程调用，单次命令有超时；无特权通道时短暂缓存不可用状态，避免频繁探测。
+ *
+ * 快通道（高频、短超时）：`dumpsys window` 的 `mCurrentFocus`/`mFocusedApp` 与
+ * `dumpsys activity activities` 的 `topResumedActivity`，用于实时显示与事件兜底。
+ * 慢通道（独立线程、低频、单独超时并缓存）：`dumpsys activity top` 的
+ * `Active fragments`/`FragmentRecord`，补充 DialogFragment/BottomSheetDialog 类名
+ * （部分 ROM 的 mCurrentFocus 在弹窗时仍显示宿主 Activity）。
  */
 internal object TopActivityProbe {
-    private const val COMMAND =
+    private const val FAST_COMMAND =
         "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' ; " +
-            "dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | head -n 2 ; " +
-            "dumpsys activity top | grep -E 'Active fragments|FragmentRecord|Dialog|BottomSheet' | head -n 30"
+            "dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | head -n 2"
+    private const val FRAGMENT_COMMAND =
+        "dumpsys activity top | grep -E 'Active fragments|FragmentRecord' | head -n 20"
     private val windowToken = Regex("""Window\{[^}]*?\s+u\d+\s+([A-Za-z0-9_.]+)/([A-Za-z0-9_.$]+)""")
     private val recordToken = Regex("""ActivityRecord\{[^}]*?\s+u\d+\s+([A-Za-z0-9_.]+)/([A-Za-z0-9_.$]+)""")
     private val qualifiedClass = Regex("""([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)""")
@@ -22,20 +25,60 @@ internal object TopActivityProbe {
     data class Top(val pkg: String, val focusedClass: String?, val resumedClass: String?)
 
     @Volatile private var unavailableUntil = 0L
+    @Volatile private var fragmentDialog: String? = null
+    @Volatile private var fragmentAt = 0L
+    @Volatile private var fragmentRequestAt = 0L
+    @Volatile private var fragmentInFlight = false
 
-    fun query(context: Context, timeoutMs: Long = 1_500L): Top? {
+    /** 快通道：单次命令硬超时（默认 1.2 秒），不包含耗时的 dumpsys activity top。 */
+    fun query(context: Context, timeoutMs: Long = 1_200L): Top? {
         val now = SystemClock.elapsedRealtime()
         if (now < unavailableUntil) return null
-        val channel = runCatching { Privilege.detect(context) }.getOrNull()
-        if (channel == null || channel == Privilege.Channel.NONE) {
-            unavailableUntil = now + 8_000L
-            return null
-        }
-        val result = runCatching { Privilege.exec(context, channel, COMMAND, timeoutMs) }.getOrNull() ?: return null
+        val channel = channel(context) ?: return null
+        val result = runCatching { Privilege.exec(context, channel, FAST_COMMAND, timeoutMs) }.getOrNull() ?: return null
         return parse(result.output)
     }
 
-    /** 解析 dumpsys 输出中的聚焦窗口与顶层 Activity（独立函数便于单测）。 */
+    private fun channel(context: Context): Privilege.Channel? {
+        val channel = runCatching { Privilege.detect(context) }.getOrNull()
+        if (channel == null || channel == Privilege.Channel.NONE) {
+            unavailableUntil = SystemClock.elapsedRealtime() + 8_000L
+            return null
+        }
+        return channel
+    }
+
+    /** 当前活跃的 DialogFragment/BottomSheetDialog 类（4 秒内有效），由后台低频查询更新。 */
+    fun currentFragmentDialog(): String? =
+        fragmentDialog?.takeIf { SystemClock.elapsedRealtime() - fragmentAt <= 4_000L }
+
+    /** 后台低频查询 Active fragments；独立线程，不阻塞快速探测，同一时间只跑一个。 */
+    fun requestFragmentDialog(context: Context) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - fragmentRequestAt < 1_500L || fragmentInFlight) return
+        fragmentRequestAt = now
+        fragmentInFlight = true
+        Thread {
+            try {
+                val channel = channel(context) ?: return@Thread
+                val result = runCatching { Privilege.exec(context, channel, FRAGMENT_COMMAND, 2_500L) }.getOrNull()
+                val raw = result?.output.orEmpty()
+                if (raw.isNotBlank()) {
+                    val cls = fragmentDialogClass(raw)
+                    if (cls != null) {
+                        fragmentDialog = cls
+                        fragmentAt = SystemClock.elapsedRealtime()
+                    } else if (SystemClock.elapsedRealtime() - fragmentAt > 6_000L) {
+                        fragmentDialog = null
+                    }
+                }
+            } finally {
+                fragmentInFlight = false
+            }
+        }.apply { name = "sheepskip-fragment-probe"; isDaemon = true }.start()
+    }
+
+    /** 解析快通道 dumpsys 输出中的聚焦窗口与顶层 Activity（独立函数便于单测）。 */
     internal fun parse(raw: String): Top? {
         val text = raw
         if (text.isBlank()) return null
@@ -67,8 +110,6 @@ internal object TopActivityProbe {
         }
         val pkg = focusedPkg ?: resumedPkg ?: focusedAppPkg ?: return null
         val dialogFragment = fragmentDialogClass(text)
-        // 底部弹窗常是 DialogFragment：部分 ROM 的 mCurrentFocus 仍显示宿主 Activity，
-        // 真正的弹窗类只出现在 dumpsys activity top 的 Active fragments / FragmentRecord 里。
         val focused = when {
             focusedClass != null && focusedClass.endsWith("Dialog") -> focusedClass
             dialogFragment != null -> dialogFragment

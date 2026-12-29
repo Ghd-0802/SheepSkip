@@ -455,6 +455,8 @@ private fun MainScreenContent(
     var ruleCreatorEditPkg by rememberSaveable { mutableStateOf<String?>(null) }
     var ruleCreatorEditId by rememberSaveable { mutableStateOf<String?>(null) }
     var ruleCreatorEditDraftId by rememberSaveable { mutableStateOf<String?>(null) }
+    var ruleCreatorNewPkg by rememberSaveable { mutableStateOf<String?>(null) }
+    var ruleCreatorNewApp by rememberSaveable { mutableStateOf("") }
     var customListPkg by rememberSaveable { mutableStateOf<String?>(null) }
     var snapshotAt by rememberSaveable { mutableStateOf<Long?>(null) }
     val learningList = rememberLazyListState()
@@ -482,6 +484,7 @@ private fun MainScreenContent(
             showScopedService = false; showDiagnostics = false; showHomeFaq = false
             showCompanionScope = false; showAiAssistant = false; showSplashLabels = false; showSources = false; showCustom = false
             showRuleCreator = false; ruleCreatorEditPkg = null; ruleCreatorEditId = null; ruleCreatorEditDraftId = null
+            ruleCreatorNewPkg = null; ruleCreatorNewApp = ""
             customListPkg = null
             showReleaseNotes = false; settingsNestedPage = false
             tab = 2
@@ -532,7 +535,7 @@ private fun MainScreenContent(
         enabled = showRuleCreator || showLearning || addRulePkg != null || detailApp != null || showCustom || showSources || showSplashLabels || showReleaseNotes || showAiAssistant || showCompanionScope || showScopedService || showDiagnostics || showHomeFaq || statementKind != null || tab != 0
     ) {
         when {
-            showRuleCreator -> { showRuleCreator = false; ruleCreatorEditPkg = null; ruleCreatorEditId = null; ruleCreatorEditDraftId = null }
+            showRuleCreator -> { showRuleCreator = false; ruleCreatorEditPkg = null; ruleCreatorEditId = null; ruleCreatorEditDraftId = null; ruleCreatorNewPkg = null; ruleCreatorNewApp = "" }
             snapshotAt != null -> snapshotAt = null
             addRulePkg != null -> addRulePkg = null
             detailApp != null -> detailApp = null
@@ -726,9 +729,11 @@ private fun MainScreenContent(
                     com.sheepskip.app.ui.pages.RuleCreatorPage(
                         settings = settings, repo = repo, store = store,
                         editPkg = ruleCreatorEditPkg, editRuleId = ruleCreatorEditId, editDraftId = ruleCreatorEditDraftId,
+                        newPkg = ruleCreatorNewPkg, newAppName = ruleCreatorNewApp,
                         isCurrent = showRuleCreator,
                         onBack = {
                             showRuleCreator = false; ruleCreatorEditPkg = null; ruleCreatorEditId = null; ruleCreatorEditDraftId = null
+                            ruleCreatorNewPkg = null; ruleCreatorNewApp = ""
                         },
                         onPersisted = { pkg, ruleId, draftId ->
                             // 保存后停留在规则创建页，仅同步当前编辑身份；由左上角/系统返回才退出。
@@ -754,18 +759,25 @@ private fun MainScreenContent(
                         learningPage = true, onBack = { showLearning = false; LearningControlOverlay.reviewBatch = null },
                         onCreateCustomRule = {
                             ruleCreatorEditPkg = null; ruleCreatorEditId = null; ruleCreatorEditDraftId = null; showRuleCreator = true
+                            ruleCreatorNewPkg = null; ruleCreatorNewApp = ""
                         })
                 } else if (extraPage == 11) {
                     com.sheepskip.app.ui.pages.CustomRulesPage(settings, repo, store, showCustom,
                         onBack = { showCustom = false },
                         selectedPkg = customListPkg, onSelectPkg = { customListPkg = it },
-                        onEditBuilder = { rule ->
+                        onEditBuilder = { rule -> 
                             ruleCreatorEditPkg = rule.pkg; ruleCreatorEditId = rule.id
                             ruleCreatorEditDraftId = null; showRuleCreator = true
+                            ruleCreatorNewPkg = null; ruleCreatorNewApp = ""
                         },
                         onEditDraft = { id ->
                             ruleCreatorEditPkg = null; ruleCreatorEditId = null
                             ruleCreatorEditDraftId = id; showRuleCreator = true
+                            ruleCreatorNewPkg = null; ruleCreatorNewApp = ""
+                        },
+                        onCreateRule = { pkg, appName ->
+                            ruleCreatorEditPkg = null; ruleCreatorEditId = null; ruleCreatorEditDraftId = null
+                            ruleCreatorNewPkg = pkg; ruleCreatorNewApp = appName; showRuleCreator = true
                         })
                 } else if (extraPage == 10) {
                     com.sheepskip.app.ui.pages.SourcesPage(settings) { showSources = false }

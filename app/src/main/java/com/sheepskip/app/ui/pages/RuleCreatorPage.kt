@@ -131,6 +131,8 @@ internal fun RuleCreatorPage(
     editPkg: String? = null,
     editRuleId: String? = null,
     editDraftId: String? = null,
+    newPkg: String? = null,
+    newAppName: String = "",
     isCurrent: Boolean = true,
     onBack: () -> Unit,
     /** 保存成功后通知宿主当前正在编辑的规则/草稿身份（不退出页面）。 */
@@ -205,7 +207,14 @@ internal fun RuleCreatorPage(
                 isCurrent = isCurrent, onBack = onBack, onPersisted = onPersisted)
         }
     } else {
-        val initial = remember { CustomRuleSpecs.newDraft().copy(name = store.nextCustomRuleName()) }
+        val initial = remember {
+            val base = CustomRuleSpecs.newDraft()
+            base.copy(
+                pkg = newPkg.orEmpty(),
+                appName = if (newPkg.isNullOrBlank()) "" else newAppName.ifBlank { newPkg },
+                name = store.nextCustomRuleName(),
+            )
+        }
         RuleCreatorContent(store, editing = null, editingDraftId = null, initial = initial,
             isCurrent = isCurrent, onBack = onBack, onPersisted = onPersisted)
     }

@@ -18,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -60,6 +61,27 @@ internal fun RuleEditButton(description: String, onClick: () -> Unit) {
     }
 }
 
+/** 自定义名单内「添加自定义规则」入口，外观与规则页的添加按钮一致。 */
+@Composable
+private fun CustomRuleAddButton(text: String, onClick: () -> Unit) {
+    val c = ls
+    Surface(
+        modifier = Modifier.fillMaxWidth().clickable { onClick() },
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
+        color = c.accentSoft,
+    ) {
+        Row(
+            Modifier.padding(vertical = 12.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Filled.Add, null, tint = c.accentText, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(text, fontSize = 13.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium, color = c.accentText)
+        }
+    }
+}
+
 // 只转换旧版自动生成的备注，不改用户填写的内容或磁盘上的规则。
 internal fun customRuleTitle(note: String): String {
     val type = SkipType.entries.firstOrNull { note == "演示学习 · ${it.label} · 用户确认" ||
@@ -70,6 +92,7 @@ internal fun customRuleTitle(note: String): String {
 @Composable
 internal fun CustomRulesPage(settings: Settings, repo: RuleRepository, store: Store, isCurrent: Boolean, onBack: () -> Unit,
     onEditBuilder: (Rule) -> Unit = {}, onEditDraft: (String) -> Unit = {},
+    onCreateRule: (pkg: String?, appName: String) -> Unit = { _, _ -> },
     selectedPkg: String? = null, onSelectPkg: (String?) -> Unit = {}) {
     val c = ls
     val local by repo.localDocuments.collectAsState()
@@ -215,6 +238,11 @@ internal fun CustomRulesPage(settings: Settings, repo: RuleRepository, store: St
                 }
             }
             if (page == null) {
+                item {
+                    LSCard(padding = LsSpace.listGap) {
+                        CustomRuleAddButton("添加自定义规则") { if (!saving) onCreateRule(null, "") }
+                    }
+                }
                 if (local == null) item { LSCard { Text(repo.localRulesError ?: "正在读取本机规则…", color = c.textSecondary) } }
                 else if (packages.isEmpty()) item { LSCard { Text("暂无自定义规则。可通过快照学习或创建自定义规则创建。", color = c.textSecondary) } }
                 items(packages, key = { "app:$it" }) { id ->
@@ -228,6 +256,13 @@ internal fun CustomRulesPage(settings: Settings, repo: RuleRepository, store: St
             } else {
                 val rows = groups[page].orEmpty()
                 val pageDrafts = draftGroups[page].orEmpty()
+                item {
+                    LSCard(padding = LsSpace.listGap) {
+                        CustomRuleAddButton("添加自定义规则") {
+                            if (!saving) onCreateRule(page.takeIf { it.isNotBlank() }, label(page))
+                        }
+                    }
+                }
                 if (rows.isEmpty() && pageDrafts.isEmpty()) item { LSCard { Text("该应用已没有自定义规则", color = c.textSecondary) } }
                 items(pageDrafts, key = { "draft:${it.id}" }) { draft ->
                     LSCard {

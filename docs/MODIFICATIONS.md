@@ -49,6 +49,7 @@
 | R37 | 悬浮层识别再次修复：保留 R33 解析路径，修正特权探测结果被同包/系统事件误丢弃 | `SkipService.requestPrivilegedActivityProbe()` 的接受条件由 `now >= displayPageAt` 改为 `!switchedAway`：只有探测期间确实切到另一个真实应用（显示包不是本应用、systemui、桌面 home 包）才丢弃；本应用悬浮条/系统 UI/桌面事件刷新缓存不再丢弃更准确的聚焦窗口类结果；新增 `homePackageName` 缓存。同时建立本地 git 分支与检查点提交 |
 | R38 | 悬浮层识别继续增强：从 `dumpsys activity top` 的 Active fragments 提取 DialogFragment/BottomSheetDialog 类 | `TopActivityProbe` 命令追加 `dumpsys activity top | grep -E 'Active fragments\|FragmentRecord\|Dialog\|BottomSheet' | head -n 30`；新增 `fragmentDialogClass(raw)` 提取非框架、以 `Dialog`/`BottomSheetDialog` 结尾的完整类名；`parse()` 中 focusedClass 若已是 Dialog 类优先，否则 fragment 提取到的 Dialog 类覆盖 `mCurrentFocus` 仍显示宿主 Activity 的情况；显示继续优先聚焦/弹窗类，主引擎事件 lambda 恢复 R33 顺序。新增单测覆盖焦点显示 MainActivity 时从 `Active fragments` 识别 `DesignLabMorePanelBottomSheetDialog` |
 | R39 | 修复 R38 后识别变慢与弹窗类取不到：快/慢探测分离 | `TopActivityProbe` 拆为 FAST_COMMAND（`dumpsys window` 的 mCurrentFocus/mFocusedApp + `dumpsys activity activities` 的 topResumedActivity，1.2 秒超时，500ms 节流）与独立后台 FRAGMENT_COMMAND（`dumpsys activity top | grep Active fragments|FragmentRecord`，1.5 秒最多一次、2.5 秒超时、4 秒缓存，线程 `sheepskip-fragment-probe`）；`currentFragmentDialog()` 提供缓存的 Dialog/BottomSheetDialog 类；`SkipService` 探测线程只把快通道结果作为本次返回，同时后台刷新 fragment 缓存；聚焦类优先顺序：mCurrentFocus 已是 Dialog → 缓存的 Active fragments Dialog 类 → mCurrentFocus 宿主 Activity；不再让 `dumpsys activity top` 阻塞高频探测 |
+| R40 | 回到 R33 成功版本的单快通道探测，并让特权探测优先使用 Shizuku 而非 ADB | 从本地 git 6122177 恢复 R33 版 `TopActivityProbe`（仅 `dumpsys window` 的 mCurrentFocus/mFocusedApp + `dumpsys activity activities` 的 topResumedActivity，1.5 秒超时，无 `dumpsys activity top` 慢通道）；`SkipService` 探测线程恢复 R33 块（`now >= displayPageAt` 条件，无 fragment 缓存/无主引擎同步）；`TopActivityProbe.query` 通道选择：若 `Privilege.shizukuReady()` 为真则固定用 `Channel.SHIZUKU`，否则 `Privilege.detect(context)`，避免有 Shizuku 权限时被较慢的 ADB 通道抢先导致超时/变慢 |
 
 **未改动**：`UpdateChecker` 对下载更新包的签名校验（提示「安装包签名不符」，与 R7 不是同一处）；手动「打开快照」入口；快照学习/录制主流程；旧自定义规则字段编辑逻辑（仅对 v2 构建规则加了互斥保护）。
 
@@ -224,6 +225,12 @@
 - TopActivityProbe 现在把快通道与慢通道拆开：快通道只执行 dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' ; dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | head -n 2（默认 1.2 秒超时）；慢通道在独立守护线程 sheepskip-fragment-probe 执行 dumpsys activity top | grep -E 'Active fragments|FragmentRecord' | head -n 20（每 1.5 秒最多一次、2.5 秒超时、4 秒有效缓存），只补充 DialogFragment/BottomSheetDialog 类。
 - SkipService.requestPrivilegedActivityProbe() 只等待快通道结果并立即写入 privilegedPage/显示缓存，同时异步触发慢通道；聚焦类优先顺序：mCurrentFocus 本身是 Dialog 类 → currentFragmentDialog() 缓存 → mCurrentFocus 宿主 Activity。
 - 保留 R37 的 switchedAway 接受条件与 R33 的显示/主引擎事件解析路径；未改动主引擎强制同步（保持撤回）。
+
+### 2.23 回到 R33 成功版本 + Shizuku 优先（R40）
+
+- 用户确认 16:54 构建（R33）可高速识别悬浮层。后续 R34/R35 的主引擎同步、R37 的接受条件、R38/R39 的 dumpsys activity top 慢通道与双线程探测都未能改善识别且引入超时/变慢，现已全部撤回：TopActivityProbe 与测试恢复到 6122177 的 R33 版本；SkipService 探测块恢复为 R33 的单通道快探测（
+ow >= displayPageAt、无 fragment 缓存、无 ngine.post）。
+- 新增通道修正：TopActivityProbe.query 在 Privilege.shizukuReady() 为真时固定使用 Channel.SHIZUKU，不再被 Privilege.detect 的 ADB 优先顺序抢走（无线 ADB 通道执行 dumpsys 慢/易超时，会导致快探测取不到结果）。
 
 ### 2.2 默认名称与草稿（R2）
 
@@ -646,6 +653,14 @@
 
 ---
 
+### 3.28 R40 实现细节
+
+- priv/TopActivityProbe.kt（R33 版，70 行）：仅 FAST 命令；query() 通道优先 Shizuku；TopActivityProbeTest 2 项。
+- SkipService.kt：探测块恢复 R33 版（移除 equestFragmentDialog/currentFragmentDialog、switchedAway、homePackageName）。
+- 验证：TopActivityProbeTest 2/2、SettingsLayoutTest 61/61、RuntimeCompatibilityTest 27/27；APK 40.41 MB（2026-12-29 17:36:18）。
+
+---
+
 ## 4. 涉及文件清单
 
 ### 4.1 新增（17 个源码/测试文件 + 3 个文档）
@@ -741,7 +756,7 @@ gradlew.bat :app:testDebugUnitTest --tests com.sheepskip.app.customrule.CustomRu
 
 - 新增/修改专项用例：`CustomRuleBuilderTest` 23/23、`SnapshotPagerTest` 1/1、`TopActivityProbeTest` 2/2、`SubscriptionConcurrentRefreshTest` 2/2、`ForegroundUpdateChecksTest` 14/14、`RuleQuickTestTest` 6/6、`CustomRuleDraftStoreTest` 2/2、`SnapshotHitPickerTest` 4/4、`SnapshotLearningTest` 119/119、`SettingsLayoutTest` 61/61、`SnapshotLearningEntryTest` 全部通过。
 - 全量 `:app:testDebugUnitTest`（最终改动后运行）：1513 项，1 失败（5 跳过）——唯一失败为 `UpdateNetworkTest.manifestReadsRedirectedBodyAndRejectsHttpErrorsAndOversizedPayloads`，为本地 JDK 25 内置 HttpServer 行为差异导致（修复前基线同样失败，与本次改动无关；未在 JDK 17 下复测）。
-- `:app:assembleDebug`：BUILD SUCCESSFUL（最终构建 2026-12-29 17:32:45，APK 约 40.41 MB）。
+- `:app:assembleDebug`：BUILD SUCCESSFUL（最终构建 2026-12-29 17:36:18，APK 约 40.41 MB）。
 
 ---
 

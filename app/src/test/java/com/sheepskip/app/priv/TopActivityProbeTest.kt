@@ -30,22 +30,4 @@ class TopActivityProbeTest {
         assertNull(TopActivityProbe.parse(""))
         assertNull(TopActivityProbe.parse("mCurrentFocus=null"))
     }
-
-    @Test fun dialogFragmentClassIsRecoveredFromActiveFragmentsWhenFocusShowsHostActivity() {
-        val raw = """
-              mCurrentFocus=Window{2f3a1b u0 com.luna.music/com.luna.biz.main.main.MainActivity}
-              mFocusedApp=ActivityRecord{4c8d2e u0 com.luna.music/com.luna.biz.main.main.MainActivity t4521}
-              topResumedActivity=ActivityRecord{7a9b0c u0 com.luna.music/com.luna.biz.main.main.MainActivity t4521}
-                Active fragments:
-                  FragmentRecord{9d1e2f u0 com.luna.music/com.luna.common.arch.page.fragment.dialog.actionsheet.DesignLabMorePanelBottomSheetDialog}
-        """.trimIndent()
-        val top = requireNotNull(TopActivityProbe.parse(raw))
-        assertEquals("com.luna.music", top.pkg)
-        assertEquals(
-            "com.luna.common.arch.page.fragment.dialog.actionsheet.DesignLabMorePanelBottomSheetDialog",
-            top.focusedClass,
-        )
-        assertEquals("com.luna.biz.main.main.MainActivity", top.resumedClass)
-        assertNull(TopActivityProbe.fragmentDialogClass("FragmentRecord{1 u0 com.luna.music/com.luna.music.ui.HomeFragment}"))
-    }
 }

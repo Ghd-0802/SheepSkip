@@ -1504,28 +1504,13 @@ open class SkipService : AccessibilityService() {
                     com.sheepskip.app.priv.TopActivityProbe.query(applicationContext)
                 }.getOrNull()
                 if (top != null && top.pkg != packageName && top.pkg != "com.android.systemui") {
-                    // 慢通道后台刷新 Active fragments（独立线程/低频/缓存），不阻塞本次快通道结果。
-                    runCatching { com.sheepskip.app.priv.TopActivityProbe.requestFragmentDialog(applicationContext) }
                     // 聚焦窗口类名优先（可区分 MainActivity 与底部弹窗/Dialog），没有则退回顶层 Activity。
-                    val focusedDirect = top.focusedClass?.takeIf {
+                    val focused = top.focusedClass?.takeIf {
                         acceptableTitle(top.pkg, it) && learningPageAllowed(top.pkg, it, packageName)
-                    }
-                    val fragment = com.sheepskip.app.priv.TopActivityProbe.currentFragmentDialog()?.takeIf {
-                        acceptableTitle(top.pkg, it) && learningPageAllowed(top.pkg, it, packageName)
-                    }
-                    val focused = when {
-                        focusedDirect != null && focusedDirect.endsWith("Dialog") -> focusedDirect
-                        fragment != null -> fragment
-                        else -> focusedDirect
                     }
                     val resumed = top.resumedClass?.takeIf { learningPageAllowed(top.pkg, it, packageName) }
                     val cls = focused ?: resumed
-                    // 只有探测期间确实切到了另一个真实应用才丢弃旧结果；本应用悬浮条、系统 UI、
-                    // 桌面等事件刷新显示缓存时不能丢弃更准确的聚焦窗口类结果（悬浮层/弹窗识别依赖它）。
-                    val switchedAway = displayPageAt > now && displayPagePkg != null && displayPagePkg != top.pkg &&
-                        displayPagePkg != packageName && displayPagePkg != "com.android.systemui" &&
-                        displayPagePkg != homePackageName
-                    if (!cls.isNullOrBlank() && !switchedAway) {
+                    if (!cls.isNullOrBlank() && now >= displayPageAt) {
                         privilegedPage = top.pkg to cls
                         privilegedPageAt = android.os.SystemClock.elapsedRealtime()
                         rememberDisplayActivity(top.pkg, cls)
@@ -1565,13 +1550,6 @@ open class SkipService : AccessibilityService() {
     private fun acceptableTitle(pkg: String, title: String): Boolean {
         if (!title.endsWith("Dialog")) return true
         return !title.startsWith("$pkg.") || !title.contains(".dialog.")
-    }
-
-    private val homePackageName: String by lazy {
-        runCatching {
-            packageManager.resolveActivity(android.content.Intent(android.content.Intent.ACTION_MAIN)
-                .addCategory(android.content.Intent.CATEGORY_HOME), 0)?.activityInfo?.packageName.orEmpty()
-        }.getOrDefault("")
     }
 
 

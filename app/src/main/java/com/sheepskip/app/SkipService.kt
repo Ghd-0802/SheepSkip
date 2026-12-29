@@ -1276,9 +1276,10 @@ open class SkipService : AccessibilityService() {
                             rememberDisplayActivity(evPkg, resolvedActivity)
                         } else if (evPkg != displayPagePkg) {
                             displayPagePkg = evPkg
-                            lastRealActivity[evPkg]?.takeIf {
+                            displayPageActivity = lastRealActivity[evPkg]?.takeIf {
                                 learningPageAllowed(evPkg, it, packageName)
-                            }?.let { displayPageActivity = it }
+                            }
+                            displayPageAt = android.os.SystemClock.elapsedRealtime()
                         }
                     }
                     requestPrivilegedActivityProbe()
@@ -1317,8 +1318,15 @@ open class SkipService : AccessibilityService() {
                         if (!resolved.isNullOrBlank()) {
                             rememberDisplayActivity(p, resolved)
                         } else {
-                            lastRealActivity[p]?.takeIf { learningPageAllowed(p, it, packageName) }
-                                ?.let { rememberDisplayActivity(p, it) }
+                            val known = lastRealActivity[p]?.takeIf { learningPageAllowed(p, it, packageName) }
+                            if (known != null) {
+                                rememberDisplayActivity(p, known)
+                            } else if (p != displayPagePkg) {
+                                // 切到另一个应用且暂时没有可用类名：清掉上一个应用的旧页面，避免串台。
+                                displayPagePkg = p
+                                displayPageActivity = null
+                                displayPageAt = android.os.SystemClock.elapsedRealtime()
+                            }
                         }
                     } else {
                         resolveWindowActivity()?.let { (pkg, activity) -> rememberDisplayActivity(pkg, activity) }
@@ -1481,6 +1489,36 @@ open class SkipService : AccessibilityService() {
 
     internal fun currentPageActivityForDisplay(): String? = displayPageActivity
 
+    /**
+     * 显示层用的「最新页面身份」：在无障碍事件解析出的页面（含 Dialog 子类）
+     * 与特权探测结果之间取时间较新的一方。
+     *
+     * Android 的 Dialog 会在 dispatchPopulateAccessibilityEvent 中把事件 className
+     * 设成自己的真实子类（见 AOSP Dialog.java），所以悬浮层/底部弹窗出现时
+     * 无障碍事件本身就携带 `...DesignLabMorePanelBottomSheetDialog` 这类类名；
+     * 窗口栈标题只是兜底，不能反过来遮住事件给出的更准确类名。
+     */
+    internal fun newestResolvedActivity(): String? {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val privileged = privilegedPage
+        val privilegedFresh = privileged != null && now - privilegedPageAt in 0..1500L &&
+            learningPageAllowed(privileged.first, privileged.second, packageName)
+        val displayed = displayPageActivity
+        val displayedPkg = displayPagePkg
+        val displayedOk = !displayed.isNullOrBlank() && displayedPkg != null &&
+            learningPageAllowed(displayedPkg, displayed, packageName)
+        // 事件已确认当前处于 Dialog/悬浮层，而特权探测只拿到宿主 Activity（部分 ROM 的
+        // mCurrentFocus/mFocusedApp 不反映 Dialog 窗口）：保留更具体的 Dialog 类名。
+        if (displayedOk && privilegedFresh && privileged != null && displayed != null &&
+            displayedPkg == privileged.first && displayed.endsWith("Dialog") &&
+            !privileged.second.endsWith("Dialog")) return displayed
+        if (privilegedFresh && privileged != null &&
+            (!displayedOk || privilegedPageAt >= displayPageAt)) return privileged.second
+        if (displayedOk) return displayed
+        if (privilegedFresh && privileged != null) return privileged.second
+        return null
+    }
+
     internal fun rememberDisplayActivity(pkg: String?, activity: String) {
         if (activity.isBlank()) return
         displayPageAt = android.os.SystemClock.elapsedRealtime()
@@ -1510,7 +1548,11 @@ open class SkipService : AccessibilityService() {
                     }
                     val resumed = top.resumedClass?.takeIf { learningPageAllowed(top.pkg, it, packageName) }
                     val cls = focused ?: resumed
-                    if (!cls.isNullOrBlank() && now >= displayPageAt) {
+                    // 无障碍事件已经给出同包的 Dialog 类，而特权探测只拿到宿主 Activity 时，
+                    // 不用较粗的 Activity 覆盖更精确的 Dialog 页面身份。
+                    val keepDialog = displayPagePkg == top.pkg && displayPageActivity?.endsWith("Dialog") == true &&
+                        cls?.endsWith("Dialog") != true && now - displayPageAt in 0..10_000L
+                    if (!cls.isNullOrBlank() && now >= displayPageAt && !keepDialog) {
                         privilegedPage = top.pkg to cls
                         privilegedPageAt = android.os.SystemClock.elapsedRealtime()
                         rememberDisplayActivity(top.pkg, cls)
@@ -1542,14 +1584,17 @@ open class SkipService : AccessibilityService() {
         if (declared == true || WindowPageClass.isPage(pkg, cls, declared = false)) return cls
         val pageLike = '.' in cls &&
             (cls.endsWith("Activity") || cls.endsWith("Fragment") || cls.endsWith("Dialog"))
-        if (!pageLike || cls.startsWith("$pkg.")) return null
+        if (!pageLike) return null
+        // Dialog 子类名由 AOSP Dialog.dispatchPopulateAccessibilityEvent 保证是真实弹窗类，
+        // 即使类名落在宿主包内（如 com.xxx.dialog.XxxBottomSheetDialog）也应识别。
+        if (cls.startsWith("$pkg.") && !cls.endsWith("Dialog")) return null
         return cls.takeIf { learningPageAllowed(pkg, it, packageName) }
     }
 
-    /** 窗口标题页面类过滤：跨包的底部弹窗类接受；包内 `.dialog.` 噪声类保持不当作页面切换。 */
+    /** 窗口标题页面类过滤：Activity / Fragment / Dialog 页面类一律接受（Dialog 子类名是真实弹窗身份）。 */
     private fun acceptableTitle(pkg: String, title: String): Boolean {
-        if (!title.endsWith("Dialog")) return true
-        return !title.startsWith("$pkg.") || !title.contains(".dialog.")
+        return '.' in title &&
+            (title.endsWith("Activity") || title.endsWith("Fragment") || title.endsWith("Dialog"))
     }
 
 

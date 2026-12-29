@@ -24,10 +24,9 @@ internal object TopActivityProbe {
     fun query(context: Context, timeoutMs: Long = 1_500L): Top? {
         val now = SystemClock.elapsedRealtime()
         if (now < unavailableUntil) return null
-        // 探测高频短命令：优先已授权的 Shizuku，避免有 Shizuku 时被较慢的无线 ADB 通道抢先。
-        val channel = runCatching {
-            if (Privilege.shizukuReady()) Privilege.Channel.SHIZUKU else Privilege.detect(context)
-        }.getOrNull()
+        // 与 R33 成功版本一致：沿用 Privilege.detect 的通道顺序（已连接 ADB / Shizuku / root），
+        // 不假设 Shizuku 可用；没有特权通道时完全依赖无障碍事件与窗口栈识别页面。
+        val channel = runCatching { Privilege.detect(context) }.getOrNull()
         if (channel == null || channel == Privilege.Channel.NONE) {
             unavailableUntil = now + 8_000L
             return null

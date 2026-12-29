@@ -50,6 +50,7 @@
 | R38 | 悬浮层识别继续增强：从 `dumpsys activity top` 的 Active fragments 提取 DialogFragment/BottomSheetDialog 类 | `TopActivityProbe` 命令追加 `dumpsys activity top | grep -E 'Active fragments\|FragmentRecord\|Dialog\|BottomSheet' | head -n 30`；新增 `fragmentDialogClass(raw)` 提取非框架、以 `Dialog`/`BottomSheetDialog` 结尾的完整类名；`parse()` 中 focusedClass 若已是 Dialog 类优先，否则 fragment 提取到的 Dialog 类覆盖 `mCurrentFocus` 仍显示宿主 Activity 的情况；显示继续优先聚焦/弹窗类，主引擎事件 lambda 恢复 R33 顺序。新增单测覆盖焦点显示 MainActivity 时从 `Active fragments` 识别 `DesignLabMorePanelBottomSheetDialog` |
 | R39 | 修复 R38 后识别变慢与弹窗类取不到：快/慢探测分离 | `TopActivityProbe` 拆为 FAST_COMMAND（`dumpsys window` 的 mCurrentFocus/mFocusedApp + `dumpsys activity activities` 的 topResumedActivity，1.2 秒超时，500ms 节流）与独立后台 FRAGMENT_COMMAND（`dumpsys activity top | grep Active fragments|FragmentRecord`，1.5 秒最多一次、2.5 秒超时、4 秒缓存，线程 `sheepskip-fragment-probe`）；`currentFragmentDialog()` 提供缓存的 Dialog/BottomSheetDialog 类；`SkipService` 探测线程只把快通道结果作为本次返回，同时后台刷新 fragment 缓存；聚焦类优先顺序：mCurrentFocus 已是 Dialog → 缓存的 Active fragments Dialog 类 → mCurrentFocus 宿主 Activity；不再让 `dumpsys activity top` 阻塞高频探测 |
 | R40 | 回到 R33 成功版本的单快通道探测，并让特权探测优先使用 Shizuku 而非 ADB | 从本地 git 6122177 恢复 R33 版 `TopActivityProbe`（仅 `dumpsys window` 的 mCurrentFocus/mFocusedApp + `dumpsys activity activities` 的 topResumedActivity，1.5 秒超时，无 `dumpsys activity top` 慢通道）；`SkipService` 探测线程恢复 R33 块（`now >= displayPageAt` 条件，无 fragment 缓存/无主引擎同步）；`TopActivityProbe.query` 通道选择：若 `Privilege.shizukuReady()` 为真则固定用 `Channel.SHIZUKU`，否则 `Privilege.detect(context)`，避免有 Shizuku 权限时被较慢的 ADB 通道抢先导致超时/变慢 |
+| R41 | 悬浮层/底部弹窗识别改回纯无障碍主路径（不依赖 Shizuku/ADB/root），显示不再被窗口栈标题遮住 | 依据 AOSP `Dialog.dispatchPopulateAccessibilityEvent` 会把事件 className 设为 Dialog 真实子类名：`RuleEngine.displayActivity()` 改为优先 `SkipService.newestResolvedActivity()`（无障碍事件解析页 vs 特权探测结果取较新者，且同包事件已确认 Dialog 时不被较粗的宿主 Activity 覆盖），窗口栈标题降为兜底；`displayEventPage` 接受宿主包内的 `...Dialog` 子类；`acceptableTitle` 不再按 `.dialog.` 过滤 Dialog 类；切到无类名的新应用时清空旧应用残留显示；`TopActivityProbe.query` 恢复 `Privilege.detect(context)` 通道顺序，不再假设 Shizuku |
 
 **未改动**：`UpdateChecker` 对下载更新包的签名校验（提示「安装包签名不符」，与 R7 不是同一处）；手动「打开快照」入口；快照学习/录制主流程；旧自定义规则字段编辑逻辑（仅对 v2 构建规则加了互斥保护）。
 
@@ -232,6 +233,18 @@
 ow >= displayPageAt、无 fragment 缓存、无 ngine.post）。
 - 新增通道修正：TopActivityProbe.query 在 Privilege.shizukuReady() 为真时固定使用 Channel.SHIZUKU，不再被 Privilege.detect 的 ADB 优先顺序抢走（无线 ADB 通道执行 dumpsys 慢/易超时，会导致快探测取不到结果）。
 
+### 2.24 悬浮层/底部弹窗识别回归无障碍事件主路径（R41）
+
+- **根因**：底部弹窗/悬浮层出现时，`RuleEngine.displayActivity()` 先调用 `resolveWindowActivity()`，它按 `AccessibilityWindowInfo.title` 取标题；弹窗窗口的 title 往往为空或是应用标题，循环随后退回 `lastRealActivity[pkg]`（宿主 `MainActivity`），把 `SkipService` 已经通过无障碍事件 className 识别到的 `...DesignLabMorePanelBottomSheetDialog` 遮掉。于是只有特权探测（dumpsys）拿到结果时才显示正确；没有 Shizuku/ADB/root 时永远显示宿主 Activity。
+- **AOSP 依据**：`frameworks/base/core/java/android/app/Dialog.java` 的 `dispatchPopulateAccessibilityEvent` 会执行 `event.setClassName(getClass().getName()); event.setPackageName(mContext.getPackageName());`，所以 Dialog（含 DialogFragment / BottomSheetDialog 自定义子类）的 `TYPE_WINDOW_STATE_CHANGED` 事件本身就带真实弹窗子类名，不需要任何特权。
+- **GKD 对照**：GKD 的 `ActivityLookup.isActivity()` 只把事件类名当 Activity 需 `PackageManager.getActivityInfo` 命中（`gkd-app/.../ActivityLookup.kt:22-27`），不会把 Dialog 子类当作 activityId；它在 `AndroidMatchHost` 中非 Activity 事件回退到窗口 identity。因此「悬浮层类名显示」必须靠事件 className，而不是堆 dumpsys。
+- **修改**：
+  - `SkipService.newestResolvedActivity()`：无障碍事件解析页与特权探测结果取较新者；若同包事件已确认 Dialog 而特权探测只给出宿主 Activity，保留 Dialog。
+  - `RuleEngine.displayActivity()`：优先 `newestResolvedActivity()`，再 `resolveWindowActivity()`，再快照提示；悬浮条每 300ms 刷新即直接反映事件类名。
+  - `displayEventPage`：`...Dialog` 子类即使在宿主包内也接受（AOSP 保证其来源是真实 Dialog 类）；`acceptableTitle` 不再按 `.dialog.` 拒绝 Dialog 标题。
+  - 切到无类名的新应用时清空 `displayPageActivity`，避免显示上一个应用的残留页面。
+  - `TopActivityProbe.query` 恢复 `Privilege.detect(context)`（ADB → Shizuku → root）通道顺序，不再假设 Shizuku 已授权；无特权通道时完全走无障碍事件路径。
+- **验证**：`TopActivityProbeTest` 2/2、`SettingsLayoutTest` 61/61、`RuntimeCompatibilityTest` 27/27、`EngineSchedulingIntegrationTest` 36/36 通过；全量 1512 项，仅既有 JDK 25 `UpdateNetworkTest` 用例失败。
 ### 2.2 默认名称与草稿（R2）
 
 - 新建规则页自动填名称「自定义规则N」：N 取最小未占用正整数，跨本机规则 `note` 与草稿名称去重（`CustomRuleSpecs.defaultRuleName` / `Store.nextCustomRuleName`）。
@@ -756,7 +769,7 @@ gradlew.bat :app:testDebugUnitTest --tests com.sheepskip.app.customrule.CustomRu
 
 - 新增/修改专项用例：`CustomRuleBuilderTest` 23/23、`SnapshotPagerTest` 1/1、`TopActivityProbeTest` 2/2、`SubscriptionConcurrentRefreshTest` 2/2、`ForegroundUpdateChecksTest` 14/14、`RuleQuickTestTest` 6/6、`CustomRuleDraftStoreTest` 2/2、`SnapshotHitPickerTest` 4/4、`SnapshotLearningTest` 119/119、`SettingsLayoutTest` 61/61、`SnapshotLearningEntryTest` 全部通过。
 - 全量 `:app:testDebugUnitTest`（最终改动后运行）：1513 项，1 失败（5 跳过）——唯一失败为 `UpdateNetworkTest.manifestReadsRedirectedBodyAndRejectsHttpErrorsAndOversizedPayloads`，为本地 JDK 25 内置 HttpServer 行为差异导致（修复前基线同样失败，与本次改动无关；未在 JDK 17 下复测）。
-- `:app:assembleDebug`：BUILD SUCCESSFUL（最终构建 2026-12-29 17:36:18，APK 约 40.41 MB）。
+- `:app:assembleDebug`：BUILD SUCCESSFUL（最终构建 2026-12-29 17:49:02，APK 约 40.41 MB）。
 
 ---
 

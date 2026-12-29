@@ -591,8 +591,12 @@ class RuleEngine(
      */
     internal fun displayActivity(): String? {
         val svc = service as? com.sheepskip.app.SkipService
-        // 优先实时解析窗口栈（focused/active 应用窗口标题，或该包最近确认的页面），
-        // 这样有悬浮层/空类名事件时也能立即拿到当前页面，并回写缓存。
+        // 1) 最新的已解析页面身份：无障碍事件 className（Dialog 子类由 AOSP
+        //    Dialog.dispatchPopulateAccessibilityEvent 填入真实子类名）或特权探测结果里较新的一方。
+        //    必须先于窗口栈标题：底部弹窗窗口的 title 往往为空，窗口栈兜底会拿到宿主 MainActivity，
+        //    反而把事件已经识别到的 ...BottomSheetDialog 遮掉。
+        svc?.newestResolvedActivity()?.let { return it }
+        // 2) 窗口栈标题（focused/active 应用窗口，或该包最近确认的页面）兜底，并回写缓存。
         svc?.resolveWindowActivity()?.let { (pkg, activity) ->
             svc.rememberDisplayActivity(pkg, activity)
             return activity

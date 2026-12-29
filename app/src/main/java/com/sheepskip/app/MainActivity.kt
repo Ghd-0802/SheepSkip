@@ -283,6 +283,11 @@ class MainActivity : ComponentActivity() {
             com.sheepskip.app.engine.LearningSnapshotStore.openSnapshot.value = savedAt
             intent.removeExtra("open_learning_snapshot")
         }
+        // 抓完快照回到应用的一次性点亮信号（不打开快照点选界面）。
+        intent?.getLongExtra("highlight_snapshot", 0L)?.takeIf { it > 0 }?.let { savedAt ->
+            com.sheepskip.app.engine.LearningSnapshotStore.pendingHighlight.value = savedAt
+            intent.removeExtra("highlight_snapshot")
+        }
         val app = intent?.getStringExtra("direct_mark_app") ?: return
         val draft = intent.getStringExtra("direct_mark_draft") ?: return
         if (runCatching { com.sheepskip.app.ai.AiRecording(app).validate() }.isSuccess &&
@@ -446,6 +451,11 @@ private fun MainScreenContent(
     var tab by rememberSaveable { mutableStateOf(0) }
     var showCustom by rememberSaveable { mutableStateOf(false) }
     var showLearning by rememberSaveable { mutableStateOf(false) }
+    var showRuleCreator by rememberSaveable { mutableStateOf(false) }
+    var ruleCreatorEditPkg by rememberSaveable { mutableStateOf<String?>(null) }
+    var ruleCreatorEditId by rememberSaveable { mutableStateOf<String?>(null) }
+    var ruleCreatorEditDraftId by rememberSaveable { mutableStateOf<String?>(null) }
+    var customListPkg by rememberSaveable { mutableStateOf<String?>(null) }
     var snapshotAt by rememberSaveable { mutableStateOf<Long?>(null) }
     val learningList = rememberLazyListState()
     val snapshotList = remember { com.sheepskip.app.ui.pages.SnapshotListState() }
@@ -471,6 +481,8 @@ private fun MainScreenContent(
             addRulePkg = null; detailApp = null; statementKind = null
             showScopedService = false; showDiagnostics = false; showHomeFaq = false
             showCompanionScope = false; showAiAssistant = false; showSplashLabels = false; showSources = false; showCustom = false
+            showRuleCreator = false; ruleCreatorEditPkg = null; ruleCreatorEditId = null; ruleCreatorEditDraftId = null
+            customListPkg = null
             showReleaseNotes = false; settingsNestedPage = false
             tab = 2
             showLearning = true
@@ -517,9 +529,10 @@ private fun MainScreenContent(
      * 这里按层补上返回栈：对话框 → 二级页 → 首页 tab → 交给系统退出。
      */
     androidx.activity.compose.BackHandler(
-        enabled = showLearning || addRulePkg != null || detailApp != null || showCustom || showSources || showSplashLabels || showReleaseNotes || showAiAssistant || showCompanionScope || showScopedService || showDiagnostics || showHomeFaq || statementKind != null || tab != 0
+        enabled = showRuleCreator || showLearning || addRulePkg != null || detailApp != null || showCustom || showSources || showSplashLabels || showReleaseNotes || showAiAssistant || showCompanionScope || showScopedService || showDiagnostics || showHomeFaq || statementKind != null || tab != 0
     ) {
         when {
+            showRuleCreator -> { showRuleCreator = false; ruleCreatorEditPkg = null; ruleCreatorEditId = null; ruleCreatorEditDraftId = null }
             snapshotAt != null -> snapshotAt = null
             addRulePkg != null -> addRulePkg = null
             detailApp != null -> detailApp = null
@@ -644,7 +657,7 @@ private fun MainScreenContent(
         Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .pointerInput(tab, detailApp, showLearning, showCustom, showSources, showSplashLabels, showReleaseNotes, showAiAssistant, showCompanionScope, showScopedService, showDiagnostics, showHomeFaq, statementKind) {
+            .pointerInput(tab, detailApp, showLearning, showCustom, showRuleCreator, showSources, showSplashLabels, showReleaseNotes, showAiAssistant, showCompanionScope, showScopedService, showDiagnostics, showHomeFaq, statementKind) {
                 detectTapGestures(onDoubleTap = { offset ->
                     if (offset.y <= statusHeightPx + 4.dp.toPx()) {
                         scrollScope.launch {
@@ -688,7 +701,7 @@ private fun MainScreenContent(
             val tabStateHolder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
             AnimatedContent(
                 targetState = MainDestination(detailApp, showSplashLabels,
-                    extraPage = if (showHomeFaq) 9 else if (showDiagnostics) 8 else if (statementKind == "privacy") 5 else if (statementKind == "testing") 6 else if (statementKind != null) 7 else if (showScopedService) 4 else if (showCompanionScope) 3 else if (showAiAssistant) 2 else if (showReleaseNotes) 1 else if (showSources) 10 else if (showCustom) 11 else if (snapshotAt != null) 13 else if (showLearning) 12 else 0,
+                    extraPage = if (showRuleCreator) 14 else if (showHomeFaq) 9 else if (showDiagnostics) 8 else if (statementKind == "privacy") 5 else if (statementKind == "testing") 6 else if (statementKind != null) 7 else if (showScopedService) 4 else if (showCompanionScope) 3 else if (showAiAssistant) 2 else if (showReleaseNotes) 1 else if (showSources) 10 else if (showCustom) 11 else if (snapshotAt != null) 13 else if (showLearning) 12 else 0,
                     snapshotAt = snapshotAt, manualPkg = addRulePkg),
                 transitionSpec = {
                     subpageTransition((targetState.manualPkg != null || targetState.detail != null || targetState.splashLabels || targetState.extraPage != 0) &&
@@ -709,6 +722,21 @@ private fun MainScreenContent(
                         repo = repo,
                         onBack = { detailApp = null }
                     )
+                } else if (extraPage == 14) {
+                    com.sheepskip.app.ui.pages.RuleCreatorPage(
+                        settings = settings, repo = repo, store = store,
+                        editPkg = ruleCreatorEditPkg, editRuleId = ruleCreatorEditId, editDraftId = ruleCreatorEditDraftId,
+                        isCurrent = showRuleCreator,
+                        onBack = {
+                            showRuleCreator = false; ruleCreatorEditPkg = null; ruleCreatorEditId = null; ruleCreatorEditDraftId = null
+                        },
+                        onPersisted = { pkg, ruleId, draftId ->
+                            // 保存后停留在规则创建页，仅同步当前编辑身份；由左上角/系统返回才退出。
+                            ruleCreatorEditPkg = pkg
+                            ruleCreatorEditId = ruleId
+                            ruleCreatorEditDraftId = draftId
+                        },
+                    )
                 } else if (extraPage == 13) {
                     if (savedAt != null) com.sheepskip.app.ui.pages.SnapshotLearningPage(
                         settings, store, savedAt, isCurrent = snapshotAt == savedAt,
@@ -723,9 +751,22 @@ private fun MainScreenContent(
                     RulesPage(settings, repo, store, learningList,
                         onOpenSplashLabels = {}, onOpenSources = {}, onOpenCustom = {}, onOpenAiAssistant = {},
                         onOpenSnapshot = { snapshotAt = it }, snapshotList = snapshotList,
-                        learningPage = true, onBack = { showLearning = false; LearningControlOverlay.reviewBatch = null })
+                        learningPage = true, onBack = { showLearning = false; LearningControlOverlay.reviewBatch = null },
+                        onCreateCustomRule = {
+                            ruleCreatorEditPkg = null; ruleCreatorEditId = null; ruleCreatorEditDraftId = null; showRuleCreator = true
+                        })
                 } else if (extraPage == 11) {
-                    com.sheepskip.app.ui.pages.CustomRulesPage(settings, repo, store, showCustom) { showCustom = false }
+                    com.sheepskip.app.ui.pages.CustomRulesPage(settings, repo, store, showCustom,
+                        onBack = { showCustom = false },
+                        selectedPkg = customListPkg, onSelectPkg = { customListPkg = it },
+                        onEditBuilder = { rule ->
+                            ruleCreatorEditPkg = rule.pkg; ruleCreatorEditId = rule.id
+                            ruleCreatorEditDraftId = null; showRuleCreator = true
+                        },
+                        onEditDraft = { id ->
+                            ruleCreatorEditPkg = null; ruleCreatorEditId = null
+                            ruleCreatorEditDraftId = id; showRuleCreator = true
+                        })
                 } else if (extraPage == 10) {
                     com.sheepskip.app.ui.pages.SourcesPage(settings) { showSources = false }
                 } else if (splashLabels) {
@@ -795,7 +836,7 @@ private fun MainScreenContent(
             }
         }
 
-        val mainPage = addRulePkg == null && !showLearning && detailApp == null && !showCustom && !showSources && !showSplashLabels && !showReleaseNotes && !showAiAssistant &&
+        val mainPage = addRulePkg == null && !showLearning && detailApp == null && !showCustom && !showRuleCreator && !showSources && !showSplashLabels && !showReleaseNotes && !showAiAssistant &&
             !showCompanionScope && !showScopedService && !showDiagnostics && !showHomeFaq &&
             statementKind == null && !settingsNestedPage
         if (mainPage) {

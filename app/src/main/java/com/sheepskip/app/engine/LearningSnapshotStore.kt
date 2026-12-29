@@ -317,6 +317,21 @@ internal class LearningSnapshotStore(private val dir: File) {
             .distinctBy { it.savedAt }.sortedByDescending { it.savedAt }
     }
 
+    /**
+     * 轻量清单：只从文件名解析快照时间（降序），不读取/解析节点树与截图。
+     * 供快照瀑布流分页按需调用 [load]，避免首屏打开时把所有快照完整解析两遍。
+     */
+    internal fun savedTimes(): List<Long> = synchronized(lock) {
+        val candidates = files()
+        val regular = candidates.mapNotNull { file ->
+            if (file == legacy) null
+            else Regex("learning-controls-([0-9]+)\\.json").matchEntire(file.name)
+                ?.groupValues?.get(1)?.toLongOrNull()
+        }
+        val legacyTime = if (legacy in candidates) runCatching { read(legacy).savedAt }.getOrNull()?.let(::listOf) else null
+        ((regular + legacyTime.orEmpty()).distinct()).sortedDescending()
+    }
+
     private fun recordingFile(at: Long) = File(dir,"recording-history-$at.json")
     private fun evidenceFile(at: Long) = File(dir,"recording-nodes-$at.json")
     // Shared retention budget for all recording copies, including their metadata.
@@ -384,6 +399,8 @@ internal class LearningSnapshotStore(private val dir: File) {
         val revision = MutableStateFlow(0L)
         val notice = MutableStateFlow("")
         val openSnapshot = MutableStateFlow<Long?>(null)
+        /** 抓完快照后一次性点亮信号：仅由快照学习完成分支写入，列表播放 3 秒呼吸泛光后清零。 */
+        val pendingHighlight = MutableStateFlow<Long?>(null)
         private const val MAX_BYTES = 25 * 1024 * 1024
     }
 

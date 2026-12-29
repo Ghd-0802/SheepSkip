@@ -1,6 +1,10 @@
 package com.sheepskip.app.ui.pages
 
+import android.content.Intent
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.selection.selectableGroup
 import com.sheepskip.app.subpageTransition
@@ -19,11 +23,17 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sheepskip.app.data.AppState
+import com.sheepskip.app.data.RuleBackup
 import com.sheepskip.app.data.Settings
 import com.sheepskip.app.data.Store
+import com.sheepskip.app.customrule.CustomRuleDraft
+import com.sheepskip.app.customrule.CustomRuleDraftStore
+import com.sheepskip.app.customrule.CustomRuleSpecs
+import com.sheepskip.app.customrule.CustomRuleTransfer
 import com.sheepskip.app.engine.ActionKind
 import com.sheepskip.app.engine.GkdRuleDocument
 import com.sheepskip.app.engine.Rule
@@ -58,21 +68,32 @@ internal fun customRuleTitle(note: String): String {
 }
 
 @Composable
-internal fun CustomRulesPage(settings: Settings, repo: RuleRepository, store: Store, isCurrent: Boolean, onBack: () -> Unit) {
+internal fun CustomRulesPage(settings: Settings, repo: RuleRepository, store: Store, isCurrent: Boolean, onBack: () -> Unit,
+    onEditBuilder: (Rule) -> Unit = {}, onEditDraft: (String) -> Unit = {},
+    selectedPkg: String? = null, onSelectPkg: (String?) -> Unit = {}) {
     val c = ls
     val local by repo.localDocuments.collectAsState()
     val models = local?.models.orEmpty()
     val groups = remember(local) { customByPackage(models.filter { it.source == RuleSource.USER },
         models.filter { it.source == RuleSource.LEARNED }) }
-    val packages = remember(local) { groups.keys.toList() }
+    val draftRevision by CustomRuleDraftStore.revision.collectAsState()
+    var drafts by remember { mutableStateOf<List<CustomRuleDraft>>(emptyList()) }
+    LaunchedEffect(draftRevision) {
+        drafts = withContext(Dispatchers.IO) { runCatching { store.customRuleDrafts() }.getOrDefault(emptyList()) }
+    }
+    val draftGroups = remember(drafts) { drafts.groupBy { it.spec.pkg } }
+    val packages = remember(local, draftGroups) { (groups.keys + draftGroups.keys).distinct() }
     val dateFormat = remember { java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.CHINA) }
-    var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    val selected = selectedPkg
     val pkg = selected
-    fun label(id: String) = if (id.isEmpty()) "全局规则" else
-        groups[id]?.firstOrNull { it.appName.isNotBlank() }?.appName ?: id
+    fun label(id: String) = if (id.isEmpty()) {
+        if (draftGroups[id].orEmpty().isNotEmpty()) "未指定应用" else "全局规则"
+    } else groups[id]?.firstOrNull { it.appName.isNotBlank() }?.appName
+        ?: draftGroups[id]?.firstOrNull()?.spec?.appName?.takeIf { it.isNotBlank() } ?: id
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var pending by remember { mutableStateOf<Rule?>(null) }
+    var deletingDraft by remember { mutableStateOf<CustomRuleDraft?>(null) }
     var deleting by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -84,6 +105,60 @@ internal fun CustomRulesPage(settings: Settings, repo: RuleRepository, store: St
     }
     var notice by remember { mutableStateOf<String?>(null) }
     var switchRevision by remember { mutableIntStateOf(0) }
+    val context = LocalContext.current
+    val transferBackup = remember { RuleBackup(context) }
+    var transferMessage by remember { mutableStateOf<String?>(null) }
+    var pendingExportRules by remember { mutableStateOf<List<Rule>?>(null) }
+    var showExportPicker by remember { mutableStateOf(false) }
+    var exportSelected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var pendingImportText by remember { mutableStateOf<String?>(null) }
+    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val uri = result.data?.data ?: return@rememberLauncherForActivityResult
+        val rules = pendingExportRules ?: return@rememberLauncherForActivityResult
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                try {
+                    val text = CustomRuleTransfer.buildExport(rules)
+                    val output = context.contentResolver.openOutputStream(uri, "wt")
+                        ?: throw java.io.IOException("无法打开目标文档")
+                    output.use { it.write(text.toByteArray(Charsets.UTF_8)); it.flush() }
+                    "已导出 ${rules.size} 条自定义规则（GKD 兼容配置）"
+                } catch (e: Exception) {
+                    "导出失败：${e.message ?: "未知错误"}"
+                }
+            }
+            pendingExportRules = null
+            transferMessage = res
+            Toast.makeText(context, res, Toast.LENGTH_LONG).show()
+        }
+    }
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val uri = result.data?.data ?: return@rememberLauncherForActivityResult
+        scope.launch {
+            val read = withContext(Dispatchers.IO) { runCatching { transferBackup.readDocument(uri) } }
+            read.onSuccess { pendingImportText = it }
+                .onFailure {
+                    transferMessage = "读取文件失败：${it.message ?: "未知错误"}"
+                    Toast.makeText(context, transferMessage, Toast.LENGTH_LONG).show()
+                }
+        }
+    }
+    fun launchExport(rules: List<Rule>) {
+        pendingExportRules = rules
+        val ts = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.getDefault())
+            .format(java.util.Date())
+        exportLauncher.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = RuleBackup.MIME
+            putExtra(Intent.EXTRA_TITLE, "羊跳跳-自定义规则-$ts.json")
+        })
+    }
+    fun launchImport() {
+        importLauncher.launch(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        })
+    }
     fun submit(operation: () -> Unit) {
         if (saving) return
         saving = true
@@ -110,7 +185,7 @@ internal fun CustomRulesPage(settings: Settings, repo: RuleRepository, store: St
         chainDocument=GkdRuleDocument.fromModels(steps)
         return true
     }
-    fun back() { if (!saving) { if (pkg == null) onBack() else selected = null } }
+    fun back() { if (!saving) { if (pkg == null) onBack() else onSelectPkg(null) } }
     BackHandler(enabled = isCurrent) { back() }
     AnimatedContent(targetState = selected, modifier = Modifier.fillMaxSize(),
         transitionSpec = { subpageTransition(targetState != null) }, label = "customRules") { page ->
@@ -120,20 +195,59 @@ internal fun CustomRulesPage(settings: Settings, repo: RuleRepository, store: St
             verticalArrangement = Arrangement.spacedBy(LsSpace.rulesGap),
             contentPadding = PaddingValues(start = LsSpace.page, end = LsSpace.page, top = top + LsSpace.rulesGap, bottom = LsSpace.card)) {
             notice?.let { message -> item { Text(message, color = c.textSecondary, fontSize = 13.sp) } }
+            transferMessage?.let { message -> item { Text(message, color = c.textSecondary, fontSize = 13.sp) } }
+            item {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(LsSpace.listGap)) {
+                    BuilderPillButton("导入", {
+                        if (!saving) launchImport()
+                    }, Modifier.weight(1f))
+                    BuilderPillButton("导出", {
+                        if (!saving) {
+                            if (groups.isEmpty()) {
+                                transferMessage = "暂无可导出的自定义规则"
+                                Toast.makeText(context, transferMessage, Toast.LENGTH_SHORT).show()
+                            } else {
+                                exportSelected = groups.keys.toSet()
+                                showExportPicker = true
+                            }
+                        }
+                    }, Modifier.weight(1f))
+                }
+            }
             if (page == null) {
                 if (local == null) item { LSCard { Text(repo.localRulesError ?: "正在读取本机规则…", color = c.textSecondary) } }
-                else if (packages.isEmpty()) item { LSCard { Text("暂无自定义规则。可通过快照学习创建。", color = c.textSecondary) } }
+                else if (packages.isEmpty()) item { LSCard { Text("暂无自定义规则。可通过快照学习或创建自定义规则创建。", color = c.textSecondary) } }
                 items(packages, key = { "app:$it" }) { id ->
                     LSCard {
                         SettingRow(title = label(id), subtitle = id.takeIf { it.isNotEmpty() && it != label(id) },
                             leading = { if (id.isNotEmpty()) AppIcon(id) },
-                            trailing = { Text("${groups.getValue(id).size} 条  ›", color = c.accentText, fontSize = 14.sp) },
-                            onClick = { selected = id })
+                            trailing = { Text("${groups[id].orEmpty().size + draftGroups[id].orEmpty().size} 条  ›", color = c.accentText, fontSize = 14.sp) },
+                            onClick = { onSelectPkg(id) })
                     }
                 }
             } else {
                 val rows = groups[page].orEmpty()
-                if (rows.isEmpty()) item { LSCard { Text("该应用已没有自定义规则", color = c.textSecondary) } }
+                val pageDrafts = draftGroups[page].orEmpty()
+                if (rows.isEmpty() && pageDrafts.isEmpty()) item { LSCard { Text("该应用已没有自定义规则", color = c.textSecondary) } }
+                items(pageDrafts, key = { "draft:${it.id}" }) { draft ->
+                    LSCard {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(draft.spec.name.ifBlank { "自定义规则" }, color = c.textHeading, fontSize = 15.sp)
+                                Spacer(Modifier.height(4.dp))
+                                Text("草稿 · 内容不完整，不能启动", color = c.accentText, fontSize = 12.sp)
+                                val firstIssue = remember(draft.spec) { CustomRuleSpecs.validate(draft.spec).firstOrNull() }
+                                if (firstIssue != null) Text("未完成：$firstIssue", color = c.textSecondary, fontSize = 11.sp)
+                                Text("创建于 ${dateFormat.format(java.util.Date(draft.createdAt))}",
+                                    color = c.textTertiary, fontSize = 12.sp)
+                            }
+                            RuleEditButton("编辑草稿") { if (!saving) onEditDraft(draft.id) }
+                            Icon(Icons.Outlined.Delete, "删除草稿",
+                                Modifier.size(44.dp).clickable(enabled = !saving) { deletingDraft = draft }
+                                    .padding(11.dp), tint = c.textTertiary)
+                        }
+                    }
+                }
                 items(rows, key = { "rule:${it.id}" }) { rule ->
                     LSCard {
                         val revision = settings.revision.intValue
@@ -147,7 +261,7 @@ internal fun CustomRulesPage(settings: Settings, repo: RuleRepository, store: St
                                 Text(rule.creationTime?.let { "创建于 ${dateFormat.format(java.util.Date(it))}" } ?: "创建时间未知",
                                     color = c.textTertiary, fontSize = 12.sp)
                                 if (rule.activityIds.isNullOrEmpty() && (rule.nativeMatchTimeMs ?: rule.matchTimeMs) <= 0)
-                                    Text("未限定页面/匹配窗口 · 可能在应用内重复查询", color = c.textSecondary, fontSize = 11.sp)
+                                    Text("未限定页面/匹配时长 · 可能在应用内重复查询", color = c.textSecondary, fontSize = 11.sp)
                                 if (rule.groupName.startsWith("多步录制-")) Text("多步组 · 第 ${(rule.nativeRuleIndex ?: 0)+1} 步",color=c.accentText,fontSize=11.sp)
                             }
                             if (single) key(switchRevision) {
@@ -158,7 +272,12 @@ internal fun CustomRulesPage(settings: Settings, repo: RuleRepository, store: St
                                     }
                                 })
                             }
-                            RuleEditButton("编辑规则") { if (!saving && !openChain(rule)) { deleting = false; error = null; pending = rule } }
+                            RuleEditButton("编辑规则") {
+                                if (!saving) {
+                                    if (GkdRuleDocument.customBuilder(rule) != null) onEditBuilder(rule)
+                                    else if (!openChain(rule)) { deleting = false; error = null; pending = rule }
+                                }
+                            }
                             Icon(Icons.Outlined.Delete, "删除规则", Modifier.size(44.dp).clickable(enabled = !saving) {
                                 if(!openChain(rule)) { deleting = true; error = null; pending = rule }
                             }.padding(11.dp), tint = c.textTertiary)
@@ -175,6 +294,186 @@ internal fun CustomRulesPage(settings: Settings, repo: RuleRepository, store: St
             }
         }
         }
+    }
+    deletingDraft?.let { draft ->
+        LsAlertDialog(
+            onDismissRequest = { if (!saving) deletingDraft = null },
+            title = { Text("删除草稿", color = c.textHeading) },
+            text = { Text("确定删除「${draft.spec.name.ifBlank { "自定义规则" }}」？未完成的内容将一并移除。", color = c.textSecondary) },
+            dismissButton = { Text("取消") },
+            confirmButton = { Text(if (saving) "处理中…" else "删除") },
+            onConfirm = {
+                if (!saving) {
+                    saving = true
+                    notice = null
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) { store.deleteCustomRuleDraft(draft.id) }
+                            deletingDraft = null
+                        } catch (e: CancellationException) { throw e }
+                        catch (e: Exception) { notice = e.message ?: "删除失败" }
+                        finally { saving = false }
+                    }
+                }
+            },
+        )
+    }
+    if (showExportPicker) {
+        val allPkgs = groups.keys.toList()
+        val selectedRules = allPkgs.filter { it in exportSelected }
+            .flatMap { groups[it].orEmpty() }.distinctBy { it.pkg to it.id }
+        LsAlertDialog(
+            onDismissRequest = { if (!saving) showExportPicker = false },
+            title = { Text("导出自定义规则", color = c.textHeading) },
+            text = {
+                Column(
+                    Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text("导出为 GKD 兼容配置文件（JSON）；勾选要导出的应用规则：",
+                        color = c.textSecondary, fontSize = 12.sp)
+                    Row(
+                        Modifier.fillMaxWidth().clickable(enabled = !saving) {
+                            exportSelected = if (exportSelected.size == allPkgs.size) emptySet() else allPkgs.toSet()
+                        }.padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = allPkgs.isNotEmpty() && exportSelected.size == allPkgs.size,
+                            onCheckedChange = { on -> exportSelected = if (on) allPkgs.toSet() else emptySet() },
+                            enabled = !saving,
+                        )
+                        Text("全选（全部应用 · ${allPkgs.sumOf { groups[it].orEmpty().size }} 条）",
+                            color = c.textPrimary, fontSize = 13.sp)
+                    }
+                    allPkgs.sortedBy { label(it) }.forEach { id ->
+                        val checked = id in exportSelected
+                        Row(
+                            Modifier.fillMaxWidth().clickable(enabled = !saving) {
+                                exportSelected = if (checked) exportSelected - id else exportSelected + id
+                            }.padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = { on ->
+                                    exportSelected = if (on) exportSelected + id else exportSelected - id
+                                },
+                                enabled = !saving,
+                            )
+                            AppIcon(id, size = 28.dp, radius = 8.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(label(id), color = c.textPrimary, fontSize = 13.sp, maxLines = 1)
+                                if (id != label(id)) Text(id, color = c.textTertiary, fontSize = 11.sp, maxLines = 1)
+                            }
+                            Text("${groups[id].orEmpty().size} 条", color = c.textSecondary, fontSize = 12.sp)
+                        }
+                    }
+                }
+            },
+            dismissButton = { Text("取消") },
+            confirmButton = {
+                Text(
+                    if (selectedRules.isEmpty()) "导出" else "导出（${selectedRules.size} 条）",
+                    color = if (selectedRules.isEmpty() || saving) c.textTertiary else c.accentText,
+                )
+            },
+            onConfirm = {
+                if (!saving && selectedRules.isNotEmpty()) {
+                    showExportPicker = false
+                    launchExport(selectedRules)
+                }
+            },
+            onDismissClick = { if (!saving) showExportPicker = false },
+        )
+    }
+    val importText = pendingImportText
+    if (importText != null) {
+        var parsed by remember(importText) { mutableStateOf<RuleBackup.Parsed?>(null) }
+        var parseErr by remember(importText) { mutableStateOf<String?>(null) }
+        var acceptPartial by remember(importText) { mutableStateOf(false) }
+        LaunchedEffect(importText) {
+            try {
+                val knownPackages = withContext(Dispatchers.IO) {
+                    context.packageManager.getInstalledApplications(0).mapTo(hashSetOf()) { it.packageName } +
+                        RuleBackup.knownPackages(repo.nativeSnapshot())
+                }
+                parsed = withContext(Dispatchers.Default) {
+                    transferBackup.parseBackup(importText, knownPackages)
+                }
+            } catch (e: Exception) {
+                parseErr = e.message ?: "文件格式不正确"
+            }
+        }
+        val p = parsed
+        val canImport = p != null && (p.learned.isNotEmpty() || p.user.isNotEmpty()) &&
+            ((p.issues.isEmpty() && p.notices.isEmpty()) || acceptPartial)
+        LsAlertDialog(
+            onDismissRequest = { if (!saving) pendingImportText = null },
+            title = { Text("导入自定义规则", color = c.textHeading) },
+            text = {
+                if (parseErr != null) {
+                    Text("无法解析该文件：$parseErr", fontSize = 13.sp, color = c.textSecondary)
+                } else if (p != null) {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        Text(
+                            "已识别：${p.sourceLabel}\n· 自学习规则 ${p.learned.size} 条\n· 自定义规则 ${p.user.size} 条\n" +
+                                "\n按应用、分组 key 合并；同 key 同名组整体替换，其余原样保留。不影响草稿与设置。",
+                            fontSize = 13.sp, color = c.textSecondary,
+                        )
+                        if (p.notices.isNotEmpty()) {
+                            Text("\n转换说明：\n${p.notices.joinToString("\n")}", fontSize = 12.sp, color = c.textSecondary)
+                        }
+                        if (p.issues.isNotEmpty() || p.notices.isNotEmpty()) {
+                            if (p.issues.isNotEmpty()) {
+                                Text("\n以下 ${p.issues.size} 项未转换：\n${p.issues.joinToString("\n")}",
+                                    fontSize = 12.sp, color = c.textSecondary)
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = acceptPartial, onCheckedChange = { acceptPartial = it })
+                                Text("我已了解转换说明，仅导入上述规则", fontSize = 12.sp, color = c.textSecondary)
+                            }
+                        }
+                    }
+                } else {
+                    Text("解析中…", fontSize = 13.sp, color = c.textSecondary)
+                }
+            },
+            dismissButton = { Text("取消") },
+            confirmButton = {
+                Text(if (saving) "导入中…" else "导入",
+                    color = if (canImport && !saving) c.accentText else c.textTertiary)
+            },
+            onConfirm = {
+                val pp = p
+                if (pp != null && canImport && !saving) {
+                    saving = true
+                    transferMessage = null
+                    notice = null
+                    scope.launch {
+                        try {
+                            val count = withContext(Dispatchers.IO) {
+                                store.importNativeRules(pp.nativeRulesText)
+                                pp.learned.size + pp.user.size
+                            }
+                            repo.reloadLocal()
+                            AppState.learnedRules.value = store.loadLearnedRules()
+                            AppState.userRules.value = store.loadUserRules()
+                            AutomationRuntime.reloadCurrentRules()
+                            pendingImportText = null
+                            transferMessage = "已导入 $count 条规则（${pp.sourceLabel}，GKD 兼容配置）"
+                            Toast.makeText(context, transferMessage, Toast.LENGTH_LONG).show()
+                        } catch (e: CancellationException) { throw e }
+                        catch (e: Exception) {
+                            transferMessage = "导入失败：${e.message ?: "未知错误"}"
+                            Toast.makeText(context, transferMessage, Toast.LENGTH_LONG).show()
+                        } finally { saving = false }
+                    }
+                }
+            },
+            onDismissClick = { if (!saving) pendingImportText = null },
+        )
     }
     val original = pending ?: return
     val initial = remember(original.id, original.nativeRuleJson, original.nativeGroupJson) { original.nativeRuleJson?.let {
@@ -484,7 +783,7 @@ internal fun CustomRuleFields(original: Rule, edit: GkdRuleDocument.CustomEdit, 
                         placeholder = { Text("未限定页面，按应用与控件条件匹配") },
                         shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp), colors = fieldColors, modifier = Modifier.fillMaxWidth(), minLines = 1, maxLines = 3, enabled = !saving, readOnly = original.learnedRegion)
                     if (edit.needsScopeConfirmation()) {
-                        Text("未限定页面和匹配窗口：应用内相关事件都可能触发查询。最多次数与动作冷却不限制未命中查询；建议用快照带入页面，或填写 ActivityId。",
+                        Text("未限定页面和匹配时长：应用内相关事件都可能触发查询。最多次数与动作冷却不限制未命中查询；建议用快照带入页面，或填写 ActivityId。",
                             color = c.textSecondary, fontSize = 12.sp, lineHeight = 18.sp)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked = edit.scopeAcknowledged, enabled = enabled, onCheckedChange = {
@@ -531,7 +830,7 @@ internal fun CustomRuleFields(original: Rule, edit: GkdRuleDocument.CustomEdit, 
                         fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(matchTime, { onChange(edit.copy(matchTime = it.filter(Char::isDigit), scopeAcknowledged = false)) },
-                            label = { Text("匹配窗口（毫秒）") }, placeholder = { Text("不限") }, shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp), colors = fieldColors,
+                            label = { Text("匹配时长（毫秒）") }, placeholder = { Text("不限") }, shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp), colors = fieldColors,
                             modifier = Modifier.weight(1f), singleLine = true, enabled = !saving)
                         OutlinedTextField(matchDelay, { onChange(edit.copy(matchDelay = it.filter(Char::isDigit))) },
                             label = { Text("匹配延迟（毫秒）") }, placeholder = { Text("无") }, shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp), colors = fieldColors,

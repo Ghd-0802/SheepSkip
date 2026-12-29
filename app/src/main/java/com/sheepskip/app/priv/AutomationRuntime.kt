@@ -450,6 +450,11 @@ object AutomationRuntime {
                         skipType = if (rule.isUnifiedGlobalSplash) Settings.GLOBAL_SPLASH_TYPE else rule.skipType,
                         splashSession = if (rule.category == RuleCategory.SPLASH) recordSession else "")
                     handler.post { recorder.hit(record)
+                        if (rule.toastOnMatch) runCatching {
+                            android.widget.Toast.makeText(context,
+                                rule.note.ifBlank { rule.groupName }.ifBlank { "自定义规则" },
+                                android.widget.Toast.LENGTH_SHORT).show()
+                        }
                         if (ActionFeedbackPolicy.isRecordable(rule)) recorder.skip(record,
                             ActionFeedbackPolicy.shouldPrompt(rule.category, rule.skipType)) }
                 }

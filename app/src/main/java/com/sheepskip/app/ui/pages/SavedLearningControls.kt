@@ -2,6 +2,9 @@ package com.sheepskip.app.ui.pages
 
 import android.graphics.Paint
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import com.sheepskip.app.subpageTransition
 import androidx.activity.compose.BackHandler
@@ -28,6 +31,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
@@ -35,6 +43,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.sheepskip.app.ai.directMarkLabel
 import com.sheepskip.app.ai.int
 import com.sheepskip.app.data.LearnCandidate
@@ -103,44 +113,78 @@ internal fun LearningCard(
     pkg: String, name: String, status: LearningStatus, detail: String, time: Long,
     editLabel: String, deleteLabel: String, enabled: Boolean, blocked: Boolean,
     onEdit: () -> Unit, onDelete: () -> Unit, issue: String? = null, onShare: (() -> Unit)? = null,
-    editUnavailableReason: String? = null
+    editUnavailableReason: String? = null,
+    highlight: Float = 0f, latest: Boolean = false,
 ) {
     val c = ls
     val context = LocalContext.current
     val stamp = remember(time) { SimpleDateFormat("MM-dd HH:mm:ss", Locale.CHINA).format(Date(time)) }
-    LSCard(padding = 0.dp) {
-        // Keep the 44dp touch target; its 11dp inset belongs inside the card's right margin.
-        Row(Modifier.fillMaxWidth().padding(start = LsSpace.card, end = LsSpace.card - 11.dp,
-            top = LsSpace.card, bottom = LsSpace.card), verticalAlignment = Alignment.CenterVertically) {
-            AppIcon(pkg)
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(name.ifBlank { pkg }, modifier = Modifier.weight(1f, fill = false),
-                        color = c.textHeading, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (status == LearningStatus.ACTIVE) TinyBadge(status.label)
-                    else TinyBadge(status.label, color = c.textSecondary.copy(alpha = .10f), textColor = c.textSecondary)
+    Box(
+        modifier = Modifier.graphicsLayer {
+            val scale = 1f + 0.015f * highlight.coerceIn(0f, 1f)
+            scaleX = scale
+            scaleY = scale
+        },
+        contentAlignment = Alignment.Center,
+    ) {
+        LSCard(padding = 0.dp) {
+            // Keep the 44dp touch target; its 11dp inset belongs inside the card's right margin.
+            Row(Modifier.fillMaxWidth().padding(start = LsSpace.card, end = LsSpace.card - 11.dp,
+                top = LsSpace.card, bottom = LsSpace.card), verticalAlignment = Alignment.CenterVertically) {
+                AppIcon(pkg)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(name.ifBlank { pkg }, modifier = Modifier.weight(1f, fill = false),
+                            color = c.textHeading, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (latest) TinyBadge("最新", color = c.accentText.copy(alpha = .18f), textColor = c.accentText)
+                        if (status == LearningStatus.ACTIVE) TinyBadge(status.label)
+                        else TinyBadge(status.label, color = c.textSecondary.copy(alpha = .10f), textColor = c.textSecondary)
+                    }
+                    Text("$detail · $stamp", color = c.textSecondary, fontSize = 12.sp)
+                    val note = if (blocked) {
+                        if (onShare != null) "该应用已加入白名单，仅可分享或删除" else "该应用已加入白名单，仅可删除"
+                    } else issue
+                    if (note != null) Text(note, color = c.textSecondary, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
-                Text("$detail · $stamp", color = c.textSecondary, fontSize = 12.sp)
-                val note = if (blocked) {
-                    if (onShare != null) "该应用已加入白名单，仅可分享或删除" else "该应用已加入白名单，仅可删除"
-                } else issue
-                if (note != null) Text(note, color = c.textSecondary, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (onShare != null) Icon(Icons.Outlined.Share, "分享快照",
+                    Modifier.size(44.dp).clickable(enabled = enabled, onClick = onShare).padding(11.dp), tint = c.textTertiary)
+                if (!blocked && enabled) RuleEditButton(editLabel, onEdit)
+                else if (editUnavailableReason != null) {
+                    // 保留入口的位置；此处只解释原因，不绕过采集或白名单的编辑限制。
+                    IconButton(onClick = {
+                        android.widget.Toast.makeText(context, editUnavailableReason, android.widget.Toast.LENGTH_SHORT).show()
+                    }) {
+                        Icon(Icons.Filled.Edit, "$editLabel，暂不可编辑：$editUnavailableReason",
+                            tint = c.textTertiary.copy(alpha = .5f), modifier = Modifier.size(18.dp))
+                    }
+                }
+                Icon(Icons.Outlined.Delete, deleteLabel, Modifier.size(44.dp)
+                    .clickable(enabled = enabled, onClick = onDelete).padding(11.dp), tint = c.textTertiary)
             }
-            if (onShare != null) Icon(Icons.Outlined.Share, "分享快照",
-                Modifier.size(44.dp).clickable(enabled = enabled, onClick = onShare).padding(11.dp), tint = c.textTertiary)
-            if (!blocked && enabled) RuleEditButton(editLabel, onEdit)
-            else if (editUnavailableReason != null) {
-                // 保留入口的位置；此处只解释原因，不绕过采集或白名单的编辑限制。
-                IconButton(onClick = {
-                    android.widget.Toast.makeText(context, editUnavailableReason, android.widget.Toast.LENGTH_SHORT).show()
-                }) {
-                    Icon(Icons.Filled.Edit, "$editLabel，暂不可编辑：$editUnavailableReason",
-                        tint = c.textTertiary.copy(alpha = .5f), modifier = Modifier.size(18.dp))
+        }
+        // 最新快照的呼吸泛光：多层低透明度柔光由边缘向内衰减 + 轻微整体提亮，不使用实心描边。
+        if (latest && highlight > 0.01f) {
+            Canvas(Modifier.matchParentSize()) {
+                val glow = highlight.coerceIn(0f, 1f)
+                val radius = 22.dp.toPx()
+                drawRoundRect(
+                    color = c.accentText.copy(alpha = 0.045f * glow),
+                    cornerRadius = CornerRadius(radius, radius),
+                )
+                val layers = listOf(12f to 0.055f, 9f to 0.085f, 6f to 0.12f, 3.5f to 0.16f, 1.5f to 0.18f)
+                for ((strokeDp, alpha) in layers) {
+                    val stroke = strokeDp.dp.toPx()
+                    val inset = stroke / 2f
+                    drawRoundRect(
+                        color = c.accentText.copy(alpha = alpha * glow),
+                        topLeft = Offset(inset, inset),
+                        size = Size(size.width - stroke, size.height - stroke),
+                        cornerRadius = CornerRadius((radius - inset).coerceAtLeast(0f), (radius - inset).coerceAtLeast(0f)),
+                        style = Stroke(width = stroke),
+                    )
                 }
             }
-            Icon(Icons.Outlined.Delete, deleteLabel, Modifier.size(44.dp)
-                .clickable(enabled = enabled, onClick = onDelete).padding(11.dp), tint = c.textTertiary)
         }
     }
 }
@@ -210,6 +254,42 @@ internal fun SavedLearningControls(settings: Settings, idle: Boolean, onOpen: (L
     }
     val frames = rows.orEmpty()
     val ready = list.entries(revision) != null
+    /*
+     * 最新快照呼吸泛光：仅由「抓完快照回到应用」写入的一次性信号 pendingHighlight 触发，
+     * 其它回到前台或再次进入都不闪烁。若信号到达时页面不在前台或列表未加载完，
+     * 等 RESUMED 且对应快照出现在列表后再播放；3 个 500ms 呼吸周期后清除信号。
+     */
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val pendingHighlight by LearningSnapshotStore.pendingHighlight.collectAsState()
+    var resumed by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, _ ->
+            resumed = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    var highlightAt by remember { mutableStateOf<Long?>(null) }
+    val pulse = remember { Animatable(0f) }
+    val highlightReady = pendingHighlight != null && frames.any { it.savedAt == pendingHighlight }
+    LaunchedEffect(pendingHighlight, highlightReady, resumed) {
+        val target = pendingHighlight ?: return@LaunchedEffect
+        if (!resumed || !highlightReady) return@LaunchedEffect
+        highlightAt = target
+        try {
+            repeat(3) {
+                pulse.animateTo(1f, animationSpec = tween(durationMillis = 500, easing = FastOutSlowInEasing))
+                pulse.animateTo(0f, animationSpec = tween(durationMillis = 500, easing = FastOutSlowInEasing))
+            }
+        } finally {
+            highlightAt = null
+            if (LearningSnapshotStore.pendingHighlight.value == target) {
+                LearningSnapshotStore.pendingHighlight.value = null
+            }
+        }
+    }
     deleting?.let { target -> LsAlertDialog(onDismissRequest = { deleting = null },
         title = { Text("删除本机快照？", color = c.textPrimary) },
         text = { Text("删除后无法恢复，已确认的自定义规则不受影响。", color = c.textSecondary) },
@@ -246,6 +326,7 @@ internal fun SavedLearningControls(settings: Settings, idle: Boolean, onOpen: (L
                 sharing != null -> "正在生成快照分享包，请稍后再编辑"
                 else -> null
             }
+            val highlighted = saved.savedAt == highlightAt
             LearningCard(
                 pkg = saved.appId, name = label ?: saved.appId,
                 status = saved.status(settings, rulesByApp[saved.appId].orEmpty()),
@@ -255,7 +336,9 @@ internal fun SavedLearningControls(settings: Settings, idle: Boolean, onOpen: (L
                 onEdit = { onOpen(saved.savedAt) }, onDelete = { deleting = saved.savedAt },
                 issue = if (sharing == saved.savedAt) "正在生成快照分享包…" else null,
                 onShare = if (saved.recording) null else ({ share(saved) }),
-                editUnavailableReason = editUnavailableReason
+                editUnavailableReason = editUnavailableReason,
+                highlight = if (highlighted) pulse.value else 0f,
+                latest = highlighted,
             )
         }
     }
@@ -595,6 +678,13 @@ private fun SnapshotEditor(frame: LearningSnapshot, isCurrent: Boolean, backgrou
                 contentPadding = PaddingValues(top = top + LsSpace.card, bottom = LsSpace.card),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(LsSpace.card)) {
+            item {
+                Text(
+                    "Activity：" + (frame.tree.activityId?.takeIf { it.isNotBlank() } ?: "未识别"),
+                    color = c.textSecondary, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth(.92f),
+                )
+            }
             item {
                 LSCard(Modifier.fillMaxWidth(.92f), padding = 0.dp) {
                     Row(Modifier.padding(start = LsSpace.page, end = LsSpace.page, top = LsSpace.page),

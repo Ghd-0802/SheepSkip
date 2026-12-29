@@ -423,6 +423,23 @@ internal class GkdExecutionHost(
         // Launcher/SystemUI still supply foreground evidence, as in AndroidMatchHost.
         // A blocked surface is not an executor fallback and must not erase the return window.
         if (!allowed()) { diagnostic("native.event", "service_blocked", pkg); pause(); return }
+        // 悬浮层窗口（本应用的辅助功能悬浮条、其他应用/系统的浮动窗口）不代表前台应用页面：
+        // 其窗口状态事件若进入 windowState，会把当前窗口/前台改到悬浮层并使规则查询失效。
+        if (event.eventType == STATE_CHANGED) {
+            val ownPackage = pkg != null && pkg == service.packageName
+            val nonApplication = runCatching {
+                readWindows().any { w ->
+                    w.id == event.windowId &&
+                        w.type != android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION
+                }
+            }.getOrDefault(false)
+            if (ownPackage || nonApplication) {
+                diagnostic("native.event",
+                    if (ownPackage) "own_window_state_ignored" else "overlay_window_state_ignored",
+                    pkg, fields = arrayOf("windowId" to event.windowId))
+                return
+            }
+        }
         if (event.eventType == CONTENT_CHANGED && !acceptsContentEvent(pkg, event.windowId)) {
             diagnostic("native.event", "content_no_demand", pkg)
             return

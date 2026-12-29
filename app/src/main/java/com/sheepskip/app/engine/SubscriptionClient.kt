@@ -32,6 +32,7 @@ object SubscriptionClient {
 
     /** 订阅文件落在 files/sheepskip/ 下，与 gkd_local.json 同级。 */
     private const val SUB_FILE = "gkd_subscription.json5"
+    private const val MAX_RULE_BYTES = 32 * 1024 * 1024
 
     data class Result(
         val ok: Boolean,
@@ -110,19 +111,31 @@ object SubscriptionClient {
     /** The endpoint comes from the source's declared checkUpdateUrl, never the rule download URL. */
     internal fun checkVersion(url: String, current: Identity?): VersionCheck {
         require(url.startsWith("https://") || url.startsWith("http://")) { "只支持 http(s) 链接" }
-        var connection: HttpURLConnection? = null
-        return try {
-            connection = (URL(url).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 6_000
-                readTimeout = 8_000
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "SheepSkip/2.5 Android subscription version check")
-                setRequestProperty("Accept", "application/json, text/plain, */*")
+        // 每个来源硬性 5 秒总时限（DNS/连接/TLS/响应头/完整响应体），超时或失败直接抛出让调用方跳过。
+        val text = fetchText(url, 16 * 1024, "版本信息过大，未下载完整规则")
+        return versionCheck(text, current, url)
+    }
+
+    /** 单次 GET：OkHttp callTimeout 硬截止（默认 5 秒，含读取完整 body），非 2xx 或超限直接抛异常。 */
+    internal fun fetchText(url: String, limit: Int = MAX_RULE_BYTES,
+        tooLarge: String = "内容过大"): String {
+        UpdateNetwork.ruleCall(url).execute().use { response ->
+            if (!response.isSuccessful) throw java.io.IOException("HTTP ${response.code}")
+            val body = response.body ?: throw java.io.IOException("响应为空")
+            require(body.contentLength() <= limit) { tooLarge }
+            val source = body.source()
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = okio.Buffer()
+            var total = 0L
+            while (true) {
+                val read = source.read(buffer, 8192L)
+                if (read <= 0) break
+                total += read
+                require(total <= limit) { tooLarge }
+                out.write(buffer.readByteArray())
             }
-            if (connection.responseCode !in 200..299) error("版本检查 HTTP ${connection.responseCode}")
-            val text = connection.inputStream.use(::readVersionDocument)
-            versionCheck(text, current, url)
-        } finally { connection?.disconnect() }
+            return out.toString("UTF-8")
+        }
     }
 
     /**
@@ -133,80 +146,95 @@ object SubscriptionClient {
      * 两条都失败时把两边的错误都写出来，否则用户只看到一句「更新失败」无从判断。
      */
     fun refresh(context: Context, primary: String, backup: String = ""): Result {
-        val p = primary.trim()
-        val b = backup.trim()
-        val r1 = refreshOne(context, p)
-        if (r1.ok) return r1
-        if (b.isEmpty() || b == p) return r1
-        RunLog.i("SUB 主链接失败，改用备用源：${r1.message}")
-        val r2 = refreshOne(context, b)
-        return if (r2.ok) {
-            r2.copy(message = r2.message + "\n（主链接不可用，已改用备用源）")
-        } else {
-            Result(false, false, "主链接失败：${r1.message}\n备用链接失败：${r2.message}")
+        val candidates = listOf(primary.trim(), backup.trim()).filter { it.isNotEmpty() }.distinct()
+        if (candidates.isEmpty()) return Result(false, false, "订阅链接为空")
+        if (candidates.any { !it.startsWith("https://") && !it.startsWith("http://") }) {
+            return Result(false, false, "只支持 http(s) 链接")
+        }
+        // 主/备并发下载：每个来源硬性 5 秒（OkHttp callTimeout），超时直接跳过；按主→备优先级取第一个有效结果。
+        val outcomes = UpdateNetwork.concurrently(candidates) { fetchMainCandidate(it) }
+        val errors = ArrayList<String>()
+        for ((index, outcome) in outcomes.withIndex()) {
+            val url = candidates[index]
+            val candidate = outcome.getOrNull()
+            if (candidate is MainCandidate.Fetched) {
+                try {
+                    val settings = Settings(context)
+                    val result = commitMain(subFile(context), candidate.text, bundledIdentity(context), candidate.loaded)
+                    // 只在文件提交成功后发布实际启用的版本。备用地址不能改写用户的主地址。
+                    settings.subId = result.id
+                    settings.subVersion = result.version
+                    settings.subUpdatedAt = System.currentTimeMillis()
+                    ForegroundUpdateChecks.rememberEndpoint(context, url, candidate.loaded.subscription.checkUpdateUrl)
+                    RunLog.i("SUB id=${result.id} v${result.version} ${result.message}")
+                    return if (index == 0) result
+                    else result.copy(message = result.message + "\n（主链接不可用，已改用备用源）")
+                } catch (e: Exception) {
+                    errors += "更新失败：${e.message ?: e.javaClass.simpleName}"
+                    continue
+                }
+            }
+            val message = (candidate as? MainCandidate.Failed)?.message
+                ?: outcome.exceptionOrNull()?.let { e ->
+                    if (e is java.util.concurrent.TimeoutException) "更新超时：${UpdateNetwork.RULE_TIMEOUT_MS / 1000}秒无响应，已跳过"
+                    else "更新失败：${e.message ?: e.javaClass.simpleName}"
+                } ?: "更新失败"
+            RunLog.i("SUB 更新失败 $url: $message")
+            errors += message
+        }
+        return if (candidates.size == 1) Result(false, false, errors.firstOrNull() ?: "更新失败")
+        else Result(false, false, "主链接失败：${errors.getOrElse(0) { "更新失败" }}\n备用链接失败：${errors.getOrElse(1) { "更新失败" }}")
+    }
+
+    internal sealed interface MainCandidate {
+        data class Fetched(val url: String, val text: String, val loaded: GkdNativeLoader.Loaded) : MainCandidate
+        data class Failed(val url: String, val message: String) : MainCandidate
+    }
+
+    /** 单个主订阅来源的拉取与校验（5 秒硬截止）；不写盘、不改设置。 */
+    internal fun fetchMainCandidate(url: String): MainCandidate {
+        return try {
+            val text = fetchText(url)
+            if (text.length < 64) return MainCandidate.Failed(url, "返回内容过短（${text.length} 字节），可能不是规则文件")
+            // 用同一套解析器校验：解析不出来就不是合法订阅，不落盘
+            val loaded = try {
+                GkdNativeLoader.load(text)
+            } catch (e: Exception) {
+                return MainCandidate.Failed(url, "不是合法的 GKD 订阅文件：${e.message ?: "解析失败"}")
+            }
+            if (loaded.ruleCount <= 0) return MainCandidate.Failed(url, "订阅里没有任何规则，已放弃")
+            MainCandidate.Fetched(url, text, loaded)
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) {
+            MainCandidate.Failed(url, "更新失败：${e.message ?: e.javaClass.simpleName}")
         }
     }
 
-    /** 只在手动更新时允许探测失败回退到该地址的完整订阅。 */
-    private fun unchanged(endpoint: String?, current: Identity): Boolean {
-        if (endpoint == null) return false
-        return try { !checkVersion(endpoint, current).hasUpdate }
-        catch (e: kotlinx.coroutines.CancellationException) { throw e }
-        catch (_: Exception) { false }
-    }
-
-    /** 单源刷新。外部一般用带备用源的 [refresh]。 */
+    /** 单源刷新（5 秒硬截止）。外部一般用带备用源并发下载的 [refresh]。 */
     @Synchronized
     fun refreshOne(context: Context, url: String): Result {
-        val settings = Settings(context)
         val u = url.trim()
         if (u.isEmpty()) return Result(false, false, "订阅链接为空")
         if (!u.startsWith("https://") && !u.startsWith("http://")) {
             return Result(false, false, "只支持 http(s) 链接")
         }
-        val current = ForegroundUpdateChecks.currentSubscription(context)
-        if (current != null && unchanged(ForegroundUpdateChecks.declaredEndpoint(context, u), current)) {
-            return Result(true, false, "主订阅已是最新版本 v${current.version}", current.id, current.version)
+        val candidate = fetchMainCandidate(u)
+        if (candidate is MainCandidate.Failed) {
+            RunLog.i("SUB 更新失败 ${candidate.url}: ${candidate.message}")
+            return Result(false, false, candidate.message)
         }
-        var conn: HttpURLConnection? = null
+        candidate as MainCandidate.Fetched
         return try {
-            conn = (URL(u).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 12_000
-                readTimeout = 20_000
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "SheepSkip/2.0 (Android)")
-                setRequestProperty("Accept", "application/json, text/plain, */*")
-            }
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                return Result(false, false, "服务器返回 HTTP $code")
-            }
-            val text = conn.inputStream.bufferedReader().use { it.readText() }
-            if (text.length < 64) {
-                return Result(false, false, "返回内容过短（${text.length} 字节），可能不是规则文件")
-            }
-            // 用同一套解析器校验：解析不出来就不是合法订阅，不落盘
-            val loaded = try {
-                GkdNativeLoader.load(text)
-            } catch (e: Exception) {
-                return Result(false, false, "不是合法的 GKD 订阅文件：${e.message ?: "解析失败"}")
-            }
-            if (loaded.ruleCount <= 0) {
-                return Result(false, false, "订阅里没有任何规则，已放弃")
-            }
-            val result = commitMain(subFile(context), text, bundledIdentity(context), loaded)
-            // 只在文件提交成功后发布实际启用的版本。备用地址不能改写用户的主地址。
+            val settings = Settings(context)
+            val result = commitMain(subFile(context), candidate.text, bundledIdentity(context), candidate.loaded)
             settings.subId = result.id
             settings.subVersion = result.version
             settings.subUpdatedAt = System.currentTimeMillis()
-            ForegroundUpdateChecks.rememberEndpoint(context, u, loaded.subscription.checkUpdateUrl)
+            ForegroundUpdateChecks.rememberEndpoint(context, u, candidate.loaded.subscription.checkUpdateUrl)
             RunLog.i("SUB id=${result.id} v${result.version} ${result.message}")
             result
         } catch (e: Exception) {
-            RunLog.i("SUB 更新失败 ${e.javaClass.simpleName}: ${e.message}")
             Result(false, false, "更新失败：${e.message ?: e.javaClass.simpleName}")
-        } finally {
-            try { conn?.disconnect() } catch (_: Exception) {}
         }
     }
 
@@ -390,19 +418,8 @@ object SubscriptionClient {
         }
     }
 
-    private fun downloadAux(url: String): String {
-        val conn = URL(url).openConnection() as HttpURLConnection
-        try {
-            conn.connectTimeout = 12_000
-            conn.readTimeout = 20_000
-            conn.instanceFollowRedirects = true
-            conn.setRequestProperty("User-Agent", "SheepSkip/2.5 (Android)")
-            conn.setRequestProperty("Accept", "application/json, text/plain, */*")
-            val code = conn.responseCode
-            check(code in 200..299) { "HTTP $code" }
-            return conn.inputStream.bufferedReader().use { it.readText() }
-        } finally { conn.disconnect() }
-    }
+    /** 单个辅助源下载：OkHttp callTimeout 硬截止 5 秒（含完整响应体），超时直接抛出由调用方跳过。 */
+    private fun downloadAux(url: String): String = fetchText(url)
 
     /**
      * 拉取单个辅助源：主链接 → 逐个镜像。必须在后台线程调用（阻塞 IO）。
@@ -417,7 +434,7 @@ object SubscriptionClient {
         val result = refreshAux(
             config, auxFile(context, config.key),
             readAsset = { path -> context.assets.open(path).bufferedReader().use { it.readText() } },
-            probe = ::checkVersion, download = ::downloadAux,
+            probe = ::checkVersion, download = ::downloadAux, concurrent = true,
         )
         if (result.ok && !config.builtin && config.expectedId == 0L && result.id > 0L) {
             Settings(context).pinAuxSourceId(config.key, result.id)
@@ -428,6 +445,12 @@ object SubscriptionClient {
     internal fun refreshAux(
         config: AuxSourceConfig, file: File, readAsset: (String) -> String,
         probe: (String, Identity) -> VersionCheck, download: (String) -> String,
+    ): AuxResult = refreshAux(config, file, readAsset, probe, download, concurrent = false)
+
+    internal fun refreshAux(
+        config: AuxSourceConfig, file: File, readAsset: (String) -> String,
+        probe: (String, Identity) -> VersionCheck, download: (String) -> String,
+        concurrent: Boolean,
     ): AuxResult {
         if (config.detachedUrlHash.isNotEmpty()) return AuxResult(false, false, "failed", "该来源已移除")
         if (!config.enabled) return AuxResult(false, false, "failed", "来源未启用")
@@ -452,51 +475,74 @@ object SubscriptionClient {
                 return AuxResult(true, false, "up_to_date", "已是最新版本 v${old.version}", old.id, old.version)
             }
         }
-        for ((index, url) in candidates.withIndex()) {
-            try {
-                val text = download(url)
-                if (text.length < 64) {
-                    errors += "$url → 内容过短（${text.length} 字节）"
-                    continue
-                }
-                // 截断的 JSON5 在这里抛异常，按「解析失败回退镜像」处理，绝不落盘
-                val loaded = try {
-                    GkdNativeLoader.load(text)
-                } catch (e: Exception) {
-                    errors += "$url → 解析失败：${e.message ?: e.javaClass.simpleName}"
-                    continue
-                }
-                if (loaded.ruleCount <= 0 || !loaded.subscription.hasAuxRules()) {
-                    errors += "$url → 辅助订阅版本或应用规则无效"
-                    continue
-                }
-                val newId = loaded.subscriptionId
-                if (expected != null && newId != expected) {
-                    return AuxResult(
-                        false, false, "identity_mismatch",
-                        "订阅 id=$newId 与期望 id=$expected 不符，未写盘", newId, loaded.version,
-                        index > 0, url,
-                    )
-                }
-                if (old != null && loaded.version <= old.version) {
-                    return AuxResult(
-                        true, false, "up_to_date",
-                        "已有辅助订阅 id=$newId v${old.version}，无需更新", newId, old.version,
-                        index > 0, url, versionEndpoint(url, loaded.subscription.checkUpdateUrl).orEmpty(),
-                    )
-                }
-                val merged = if (base != null) mergeAuxIncremental(base.text, text, newId) else Merged(text, 0, 0)
-                val saved = writeAtomically(file, merged.text, newId, loaded.version)
-                val savedCount = saved.logicalCount()
-                return AuxResult(
-                    true, true, if (index > 0) "mirrored" else "updated",
-                    "已下载辅助订阅 v${loaded.version}（文件含 $savedCount 条 · ${saved.appCount} 个应用）",
-                    newId, loaded.version, index > 0, url,
-                )
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
+        // 校验并提交单个候选的下载文本；返回非 null 即终止并作为最终结果。
+        fun accept(index: Int, url: String, text: String): AuxResult? {
+            if (text.length < 64) {
+                errors += "$url → 内容过短（${text.length} 字节）"
+                return null
+            }
+            // 截断的 JSON5 在这里抛异常，按「解析失败回退镜像」处理，绝不落盘
+            val loaded = try {
+                GkdNativeLoader.load(text)
             } catch (e: Exception) {
-                errors += "$url → ${e.message ?: e.javaClass.simpleName}"
+                errors += "$url → 解析失败：${e.message ?: e.javaClass.simpleName}"
+                return null
+            }
+            if (loaded.ruleCount <= 0 || !loaded.subscription.hasAuxRules()) {
+                errors += "$url → 辅助订阅版本或应用规则无效"
+                return null
+            }
+            val newId = loaded.subscriptionId
+            if (expected != null && newId != expected) {
+                return AuxResult(
+                    false, false, "identity_mismatch",
+                    "订阅 id=$newId 与期望 id=$expected 不符，未写盘", newId, loaded.version,
+                    index > 0, url,
+                )
+            }
+            if (old != null && loaded.version <= old.version) {
+                return AuxResult(
+                    true, false, "up_to_date",
+                    "已有辅助订阅 id=$newId v${old.version}，无需更新", newId, old.version,
+                    index > 0, url, versionEndpoint(url, loaded.subscription.checkUpdateUrl).orEmpty(),
+                )
+            }
+            val merged = if (base != null) mergeAuxIncremental(base.text, text, newId) else Merged(text, 0, 0)
+            val saved = writeAtomically(file, merged.text, newId, loaded.version)
+            val savedCount = saved.logicalCount()
+            return AuxResult(
+                true, true, if (index > 0) "mirrored" else "updated",
+                "已下载辅助订阅 v${loaded.version}（文件含 $savedCount 条 · ${saved.appCount} 个应用）",
+                newId, loaded.version, index > 0, url,
+            )
+        }
+        if (!concurrent) {
+            // 注入式单测路径：保持逐个候选串行回退的既有语义。
+            for ((index, url) in candidates.withIndex()) {
+                try {
+                    accept(index, url, download(url))?.let { return it }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    errors += "$url → ${e.message ?: e.javaClass.simpleName}"
+                }
+            }
+        } else {
+            // 生产路径：主链接与全部镜像并发下载，每个来源硬性 5 秒总时限，超时直接跳过；按候选顺序取第一个有效结果。
+            val outcomes = UpdateNetwork.concurrently(candidates) { url -> download(url) }
+            for ((index, url) in candidates.withIndex()) {
+                val outcome = outcomes[index]
+                val text = outcome.getOrNull()
+                if (text == null) {
+                    val e = outcome.exceptionOrNull()
+                    val reason = when (e) {
+                        is java.util.concurrent.TimeoutException -> "${UpdateNetwork.RULE_TIMEOUT_MS / 1000}秒无响应，已跳过"
+                        else -> e?.message ?: e?.javaClass?.simpleName ?: "下载失败"
+                    }
+                    errors += "$url → $reason"
+                    continue
+                }
+                accept(index, url, text)?.let { return it }
             }
         }
         return AuxResult(false, false, "failed", errors.joinToString("\n"))

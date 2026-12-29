@@ -94,7 +94,7 @@ open class SkipService : AccessibilityService() {
             // 页面身份与支付保护分离：手动采集允许金融页，仍不把 View 类当 Activity。
             return !activity.startsWith("android.") &&
                 !activity.startsWith("com.android.") && '.' in activity &&
-                (activity.endsWith("Activity") || activity.endsWith("Fragment"))
+                (activity.endsWith("Activity") || activity.endsWith("Fragment") || activity.endsWith("Dialog"))
         }
 
         internal fun keepPaymentProtection(page: PaymentPage, owner: String?, window: Int,
@@ -174,9 +174,6 @@ open class SkipService : AccessibilityService() {
 
     @Volatile var connectionGeneration = 0L
         private set
-
-    /** 安装包签名与官方不符时置位，事件入口全部短路（见 onServiceConnected）。 */
-    @Volatile private var signatureRejected = false
 
     /** No root/window traversal: a real binder failure, not an absence of UI events. */
     fun checkConnection(reason: String) {
@@ -834,17 +831,6 @@ open class SkipService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        /*
-         * 安装来源校验：签名与官方证书对不上，直接不启动引擎。
-         * 置位后 onAccessibilityEvent 全程短路，服务虽然显示「已开启」，但不做任何点击。
-         */
-        if (!SignatureCheck.isOfficial(this)) {
-            signatureRejected = true
-            RunLog.e("SIGNATURE 安装包签名与官方不一致（SDK=${Build.VERSION.SDK_INT}），已停止跳过功能")
-            Toast.makeText(this, "此安装包不是官方发布，跳过功能已停用", Toast.LENGTH_LONG).show()
-            return
-        }
-        signatureRejected = false
         instance?.takeIf { it !== this }?.retireConnection()
         val connection = startup.connect()
         connectionGeneration = NEXT_CONNECTION.incrementAndGet()
@@ -1040,7 +1026,6 @@ open class SkipService : AccessibilityService() {
                 "queueDelayMs" to (android.os.SystemClock.uptimeMillis() - event.eventTime).coerceAtLeast(0),
                 "entryGate" to when {
                     instance !== this -> "stale_instance"
-                    signatureRejected -> "signature_rejected"
                     com.sheepskip.app.priv.AutomationRuntime.selected -> "automation_selected"
                     else -> "passed"
                 },
@@ -1053,7 +1038,6 @@ open class SkipService : AccessibilityService() {
                 })
         }
         if (instance !== this) return
-        if (signatureRejected) return
         if (com.sheepskip.app.priv.AutomationRuntime.selected) return
         val windowEvent = t == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || t == AccessibilityEvent.TYPE_WINDOWS_CHANGED
         val markPageEvent = t == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
@@ -1252,7 +1236,18 @@ open class SkipService : AccessibilityService() {
             }
             e.enqueueNativeEvent(event) { pkg, cls ->
                 // Lookup runs on the bounded engine queue, never on the service main thread.
-                cls?.takeIf { pkg != null && isDeclaredActivity(pkg, it) }
+                // 与运行时页面判定一致：清单内 Activity 之外，插件页/小程序容器/代理 Activity
+                // 这类未登记但形如页面的类名也交给快照提示与原生运行时，避免快照 activityId 丢失。
+                val direct = cls?.takeIf {
+                    pkg != null && (isDeclaredActivity(pkg, it) ||
+                        WindowPageClass.isPage(pkg, it, declared = false))
+                }
+                // 弹窗/悬浮层窗口事件的类名不是页面时，用窗口栈标题或该包最近确认的页面兜底，
+                // 让核心跳过引擎仍拿到真实前台 Activity，不因悬浮层窗口事件中断规则匹配。
+                direct ?: if (pkg != null) {
+                    (if (cls != null) displayEventPage(pkg, cls, isDeclaredActivity(pkg, cls)) else null)
+                        ?: resolveWindowActivity(pkg)?.second
+                } else null
             }
             return
         }
@@ -1269,7 +1264,25 @@ open class SkipService : AccessibilityService() {
                 e.post {
                     val declared = evPkg != null && c != null && isDeclaredActivity(evPkg, c)
                     if (e.isKeyboardInput(evPkg) && !declared) return@post
-                    e.onWindowStateChanged(evPkg, verifiedActivity(evPkg, c, declared), if (declared) windowId else -1)
+                    val legacyActivity = verifiedActivity(evPkg, c, declared)
+                    val resolvedActivity = displayEventPage(evPkg, c, declared)
+                        ?: if (evPkg != null) resolveWindowActivity(evPkg)?.second else null
+                        ?: legacyActivity
+                    // 本应用（快照悬浮条）、系统 UI、输入法的窗口事件不代表前台应用页面，不能覆盖显示缓存；
+                    // 否则悬浮层出现/刷新时会把刚识别到的目标 Activity 清成「识别中…」。
+                    if (evPkg != null && evPkg != packageName && evPkg != "com.android.systemui" &&
+                        !e.isKeyboardInput(evPkg)) {
+                        if (!resolvedActivity.isNullOrBlank()) {
+                            rememberDisplayActivity(evPkg, resolvedActivity)
+                        } else if (evPkg != displayPagePkg) {
+                            displayPagePkg = evPkg
+                            lastRealActivity[evPkg]?.takeIf {
+                                learningPageAllowed(evPkg, it, packageName)
+                            }?.let { displayPageActivity = it }
+                        }
+                    }
+                    requestPrivilegedActivityProbe()
+                    e.onWindowStateChanged(evPkg, resolvedActivity, if (declared) windowId else -1)
                 }
             }
             // 带上包名: 通知栏 / 截屏浮窗 的内容变化也走这条, 引擎要能分辨它不是应用在动
@@ -1293,7 +1306,25 @@ open class SkipService : AccessibilityService() {
                 val windowChanges = if (android.os.Build.VERSION.SDK_INT >= 28) event.windowChanges else 0
                 val windowId = event.windowId
                 e.postScanEvent("windows:$p:$c:$windowChanges") {
-                    e.onWindowsChanged(p, verifiedActivity(p, c), windowChanges, windowId)
+                    val declared = p != null && c != null && isDeclaredActivity(p, c)
+                    val legacy = verifiedActivity(p, c, declared)
+                    val resolved = displayEventPage(p, c, declared)
+                        ?: if (p != null) resolveWindowActivity(p)?.second else null
+                        ?: legacy
+                    // 从最近任务/弹窗返回时系统常常只发 WINDOWS_CHANGED，不再发带页面类名的 WINDOW_STATE_CHANGED；
+                    // 这里同步刷新显示缓存，避免停留在最近任务/桌面时的旧 Activity 或「识别中…」。
+                    if (p != null && p != packageName && p != "com.android.systemui" && !e.isKeyboardInput(p)) {
+                        if (!resolved.isNullOrBlank()) {
+                            rememberDisplayActivity(p, resolved)
+                        } else {
+                            lastRealActivity[p]?.takeIf { learningPageAllowed(p, it, packageName) }
+                                ?.let { rememberDisplayActivity(p, it) }
+                        }
+                    } else {
+                        resolveWindowActivity()?.let { (pkg, activity) -> rememberDisplayActivity(pkg, activity) }
+                    }
+                    requestPrivilegedActivityProbe()
+                    e.onWindowsChanged(p, resolved, windowChanges, windowId)
                 }
             }
             AccessibilityEvent.TYPE_VIEW_CLICKED -> {
@@ -1437,7 +1468,151 @@ open class SkipService : AccessibilityService() {
     private val activityCache = LruCache<String, Boolean>(256)
 
     /** 每个应用最后一次被确认过的真实 Activity */
-    private val lastRealActivity = HashMap<String, String>()
+    private val lastRealActivity = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /** 最近一次窗口事件确认的页面 Activity（悬浮窗 / 快照点选页展示用；只读缓存，不参与规则判定）。 */
+    @Volatile private var displayPageActivity: String? = null
+    @Volatile private var displayPagePkg: String? = null
+    @Volatile private var displayPageAt: Long = 0L
+    @Volatile private var privilegedPage: Pair<String, String>? = null
+    @Volatile private var privilegedPageAt: Long = 0L
+    @Volatile private var privilegedRequestAt: Long = 0L
+    @Volatile private var privilegedProbeInFlight = false
+
+    internal fun currentPageActivityForDisplay(): String? = displayPageActivity
+
+    internal fun rememberDisplayActivity(pkg: String?, activity: String) {
+        if (activity.isBlank()) return
+        displayPageAt = android.os.SystemClock.elapsedRealtime()
+        displayPageActivity = activity
+        displayPagePkg = pkg
+        // 只把 Activity/Fragment 级页面写进「该包最近确认页面」，避免对话框类在关闭后继续被当作默认页面。
+        if (!pkg.isNullOrBlank() && (activity.endsWith("Activity") || activity.endsWith("Fragment"))) {
+            lastRealActivity[pkg] = activity
+        }
+    }
+
+    /** 后台向 Shizuku / root / ADB 通道查询当前聚焦窗口与顶层 Activity；节流且不阻塞调用线程。 */
+    private fun requestPrivilegedActivityProbe() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - privilegedRequestAt < 500L || privilegedProbeInFlight) return
+        privilegedRequestAt = now
+        privilegedProbeInFlight = true
+        Thread {
+            try {
+                val top = runCatching {
+                    com.sheepskip.app.priv.TopActivityProbe.query(applicationContext)
+                }.getOrNull()
+                if (top != null && top.pkg != packageName && top.pkg != "com.android.systemui") {
+                    // 聚焦窗口类名优先（可区分 MainActivity 与底部弹窗/Dialog），没有则退回顶层 Activity。
+                    val focused = top.focusedClass?.takeIf {
+                        acceptableTitle(top.pkg, it) && learningPageAllowed(top.pkg, it, packageName)
+                    }
+                    val resumed = top.resumedClass?.takeIf { learningPageAllowed(top.pkg, it, packageName) }
+                    val cls = focused ?: resumed
+                    // 只有探测期间确实切到了另一个真实应用才丢弃旧结果；本应用悬浮条、系统 UI、
+                    // 桌面等事件刷新显示缓存时不能丢弃更准确的聚焦窗口类结果（悬浮层/弹窗识别依赖它）。
+                    val switchedAway = displayPageAt > now && displayPagePkg != null && displayPagePkg != top.pkg &&
+                        displayPagePkg != packageName && displayPagePkg != "com.android.systemui" &&
+                        displayPagePkg != homePackageName
+                    if (!cls.isNullOrBlank() && !switchedAway) {
+                        privilegedPage = top.pkg to cls
+                        privilegedPageAt = android.os.SystemClock.elapsedRealtime()
+                        rememberDisplayActivity(top.pkg, cls)
+                    }
+                }
+            } finally {
+                privilegedProbeInFlight = false
+            }
+        }.apply { name = "sheepskip-top-activity"; isDaemon = true }.start()
+    }
+
+    private fun windowTitleActivity(title: CharSequence?): String? {
+        val t = title?.toString()?.trim().orEmpty()
+        if (t.length !in 3..200 || !t.contains('.')) return null
+        if (t.startsWith("android.") || t.startsWith("androidx.") || t.startsWith("com.android.") ||
+            t.startsWith("com.google.android.") || t.startsWith("java.") || t.startsWith("kotlin.")) return null
+        if (!(t.endsWith("Activity") || t.endsWith("Fragment") || t.endsWith("Dialog"))) return null
+        return t
+    }
+
+    /**
+     * 事件 className 作为页面身份：已登记 Activity / 页面类之外，接受跨包（库前缀）的
+     * Dialog/Fragment/Activity 页面类（如 com.luna.common...DesignLabMorePanelBottomSheetDialog）。
+     * 保留旧行为：本应用包内的 `.dialog.` 噪声类（如微信 com.tencent.mm.ui.widget.dialog.*）不切换页面。
+     */
+    private fun displayEventPage(pkg: String?, cls: String?, declared: Boolean? = null): String? {
+        if (pkg == null || cls.isNullOrEmpty()) return null
+        if (cls.startsWith("android.") || cls.startsWith("com.android.") || cls.startsWith("androidx.")) return null
+        if (declared == true || WindowPageClass.isPage(pkg, cls, declared = false)) return cls
+        val pageLike = '.' in cls &&
+            (cls.endsWith("Activity") || cls.endsWith("Fragment") || cls.endsWith("Dialog"))
+        if (!pageLike || cls.startsWith("$pkg.")) return null
+        return cls.takeIf { learningPageAllowed(pkg, it, packageName) }
+    }
+
+    /** 窗口标题页面类过滤：跨包的底部弹窗类接受；包内 `.dialog.` 噪声类保持不当作页面切换。 */
+    private fun acceptableTitle(pkg: String, title: String): Boolean {
+        if (!title.endsWith("Dialog")) return true
+        return !title.startsWith("$pkg.") || !title.contains(".dialog.")
+    }
+
+    private val homePackageName: String by lazy {
+        runCatching {
+            packageManager.resolveActivity(android.content.Intent(android.content.Intent.ACTION_MAIN)
+                .addCategory(android.content.Intent.CATEGORY_HOME), 0)?.activityInfo?.packageName.orEmpty()
+        }.getOrDefault("")
+    }
+
+
+    /**
+     * 行业常用兜底：无障碍窗口栈中 focused / active 应用窗口的 title 通常就是顶层 Activity 类名。
+     * 结合窗口根节点包名确认归属，避免把其它应用或系统窗口的标题当成页面名。
+     */
+    internal fun resolveWindowActivity(expectedPkg: String? = null): Pair<String, String>? {
+        requestPrivilegedActivityProbe()
+        val privileged = privilegedPage
+        if (privileged != null &&
+            android.os.SystemClock.elapsedRealtime() - privilegedPageAt in 0..1500L &&
+            (expectedPkg == null || privileged.first == expectedPkg) &&
+            learningPageAllowed(privileged.first, privileged.second, packageName)) {
+            return privileged
+        }
+        val wins = runCatching { windows }.getOrNull() ?: return null
+        try {
+            val ordered = wins.filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
+                .sortedWith(compareByDescending<android.view.accessibility.AccessibilityWindowInfo> { it.isFocused }
+                    .thenByDescending { it.isActive }
+                    .thenByDescending { it.layer })
+            for (w in ordered) {
+                val root = runCatching { w.root }.getOrNull()
+                val rootPkg = runCatching { root?.packageName?.toString() }.getOrNull()
+                runCatching { root?.recycle() }
+                val pkg = rootPkg?.takeIf { it.isNotBlank() }
+                    ?: if (expectedPkg != null) expectedPkg else continue
+                if (expectedPkg != null && pkg != expectedPkg) continue
+                if (pkg == packageName || pkg == "com.android.systemui") continue
+                val title = windowTitleActivity(runCatching { w.title }.getOrNull())
+                if (title != null && acceptableTitle(pkg, title) && learningPageAllowed(pkg, title, packageName)) {
+                    // 通过窗口标题识别到的页面也要记入该包最近确认页面，供最近任务返回、标题缺失时兜底。
+                    if (title.endsWith("Activity") || title.endsWith("Fragment")) lastRealActivity[pkg] = title
+                    return pkg to title
+                }
+                // 悬浮层/弹窗窗口的标题不是 Activity 时，若它是当前聚焦/活动窗口，退回该应用最近确认过的页面名。
+                if (w.isFocused || w.isActive || (expectedPkg != null && pkg == expectedPkg)) {
+                    val known = lastRealActivity[pkg]
+                    if (!known.isNullOrBlank() && learningPageAllowed(pkg, known, packageName)) return pkg to known
+                }
+            }
+        } catch (_: Exception) {
+        }
+        // 无障碍窗口栈暂时读不到时，退回最近一次特权通道结果（限定同一包且 10 秒内）。
+        return privileged?.takeIf {
+            (expectedPkg == null || it.first == expectedPkg) &&
+                android.os.SystemClock.elapsedRealtime() - privilegedPageAt in 0..10_000L &&
+                learningPageAllowed(it.first, it.second, packageName)
+        }
+    }
 
     /**
      * 事件里的 className 到底是不是一个真实的 Activity。

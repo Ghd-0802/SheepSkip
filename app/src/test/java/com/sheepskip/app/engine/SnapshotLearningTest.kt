@@ -1216,6 +1216,20 @@ class SnapshotLearningTest {
         }
     }
 
+    @Test fun crossPackageMainActivityIsKeptForSnapshotPageHintsAndDialogHandoff() {
+        val pkg = "com.luna.music"
+        val activity = "com.luna.biz.main.main.MainActivity"
+        assertTrue(com.sheepskip.app.SkipService.learningPageAllowed(pkg, activity, "com.sheepskip.app"))
+        assertTrue(com.sheepskip.app.WindowPageClass.isPage(pkg, activity, declared = false))
+        val hint = SnapshotPageHint()
+        hint.observe(20341, pkg, activity, 1000)
+        hint.observe(20342, pkg, null, 1100)
+        assertEquals(activity, hint.forWindow(pkg, 20342, 1200)?.activity)
+        val session = SnapshotWindow { 1200L }
+        session.attach(hint.current(), hint.current())
+        assertEquals(activity, session.confirm(pkg, 20342) { it == 20342 })
+    }
+
     @Test fun stableUniqueSkipNeedsNoInventedSecondMarkerButRegionsStillDo() {
         val plain = tree.copy(nodes = listOf(node(0,0,0,1080,2376),
             node(1,880,75,160,90,"tvSkip","跳过",clickable=true)))

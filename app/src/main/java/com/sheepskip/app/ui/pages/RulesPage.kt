@@ -83,6 +83,7 @@ internal fun RulesPage(
     onOpenCustom: () -> Unit,
     onOpenAiAssistant: () -> Unit,
     onOpenLearning: () -> Unit = {},
+    onCreateCustomRule: () -> Unit = {},
     learningPage: Boolean = false,
     onBack: () -> Unit = {},
     onOpenSnapshot: (Long) -> Unit = {},
@@ -419,13 +420,19 @@ internal fun RulesPage(
                                         else snapshotGateMessage = gate
                                     } else runCatching {
                                         checkNotNull(SkipService.instance) { "无障碍服务尚未连接，请稍后重试" }.startSnapshotLearning(c, includeImage = true)
-                                    }.fold({ android.widget.Toast.makeText(context, "目标页面或弹窗出现时点「快照」，长按退出", android.widget.Toast.LENGTH_SHORT).show() },
-                                        { android.widget.Toast.makeText(context, it.message ?: "暂时无法学习", android.widget.Toast.LENGTH_SHORT).show() })
+                                    }.onFailure {
+                                        android.widget.Toast.makeText(context, it.message ?: "暂时无法学习", android.widget.Toast.LENGTH_SHORT).show()
+                                    }
                                 }
                                 learningAttempt++
                             }
                             }
                         })
+                }
+            }
+            item {
+                LSCard(padding = LsSpace.listGap) {
+                    AddActionButton("创建自定义规则", onCreateCustomRule)
                 }
             }
             /* 2026-12-19：按用户要求暂时隐藏连续录制入口，保留实现和旧草稿。
@@ -1210,6 +1217,10 @@ internal fun SourcesPage(settings: Settings, onBack: () -> Unit) {
     val scroll = androidx.compose.foundation.lazy.rememberLazyListState()
     val updating by ForegroundUpdateChecks.updating.collectAsState()
     val probing by ForegroundUpdateChecks.subscriptionChecking.collectAsState()
+    val subNotice by ForegroundUpdateChecks.subscription.collectAsState()
+    val liveMainUpdate by ForegroundUpdateChecks.mainLastUpdate.collectAsState()
+    val storedMainUpdate = remember { ForegroundUpdateChecks.lastMainUpdate(context) }
+    val mainUpdate = liveMainUpdate ?: storedMainUpdate
     val idle = updating == null && !probing
     var refresh by remember { mutableIntStateOf(0) }
     val auxSources = remember(settings.revision.intValue, refresh, updating) {
@@ -1450,8 +1461,29 @@ internal fun SourcesPage(settings: Settings, onBack: () -> Unit) {
                     }
                     Text(settings.subUrl, fontSize = 12.sp, color = c.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Spacer(Modifier.height(6.dp))
-                    Text(checkResult ?: "返回规则页点「检查更新」只同步主源。备用链接仅在主链接失败时使用。",
-                        fontSize = 12.sp, lineHeight = 18.sp, color = c.textSecondary)
+                    val notice = subNotice
+                    val mainResult = mainUpdate
+                    val mainTime = remember { java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault()) }
+                    when {
+                        updating == "main" -> Text("主订阅同步中…", fontSize = 12.sp, lineHeight = 18.sp, color = c.accentText)
+                        mainResult != null -> {
+                            val ok = mainResult.ok
+                            Text((if (ok) "上次更新成功" else "上次更新失败") + " · " +
+                                    mainTime.format(java.util.Date(mainResult.at)),
+                                fontSize = 12.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium,
+                                color = if (ok) c.accentText else MaterialTheme.colorScheme.error)
+                            Spacer(Modifier.height(2.dp))
+                            Text(mainResult.message, fontSize = 12.sp, lineHeight = 18.sp,
+                                color = if (ok) c.accentText else MaterialTheme.colorScheme.error)
+                        }
+                        notice != null && notice.source == settings.subUrl.trim() -> Text(
+                            notice.message, fontSize = 12.sp, lineHeight = 18.sp,
+                            color = if (notice.ok) c.textSecondary else MaterialTheme.colorScheme.error)
+                        !checkResult.isNullOrBlank() -> Text(checkResult.orEmpty(),
+                            fontSize = 12.sp, lineHeight = 18.sp, color = c.textSecondary)
+                        else -> Text("返回规则页点「检查更新」只同步主源。备用链接仅在主链接失败时使用。",
+                            fontSize = 12.sp, lineHeight = 18.sp, color = c.textSecondary)
+                    }
                 }
             }
             item {
@@ -1490,13 +1522,20 @@ internal fun SourcesPage(settings: Settings, onBack: () -> Unit) {
                                         }).filter { it.isNotBlank() }.joinToString(" · ")
                                         if (credit.isNotEmpty()) Text(credit, fontSize = 11.sp, lineHeight = 16.sp, color = c.textSecondary)
                                         val syncing = updating == config.key
+                                        val whenFormat = java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault())
+                                        val whenText = if (source.state.lastAttemptAt > 0L)
+                                            whenFormat.format(java.util.Date(source.state.lastAttemptAt)) else ""
+                                        val failed = source.state.status == "failed" || source.state.status == "identity_mismatch"
                                         val status = when {
                                             syncing -> "同步中…"
                                             source.state.status == "unknown" -> statusText(source)
-                                            else -> "上次同步 · ${statusText(source)}"
+                                            failed -> "上次更新失败" + (if (whenText.isNotEmpty()) " · $whenText" else "") +
+                                                " · ${statusText(source)}"
+                                            else -> "上次更新成功" + (if (whenText.isNotEmpty()) " · $whenText" else "") +
+                                                " · ${statusText(source)}"
                                         }
-                                        Text(status, fontSize = 11.sp, lineHeight = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                            color = if (!syncing && (source.state.status == "failed" || source.state.status == "identity_mismatch"))
+                                        Text(status, fontSize = 11.sp, lineHeight = 16.sp, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                                            color = if (!syncing && failed)
                                                 MaterialTheme.colorScheme.error else c.accentText)
                                         Spacer(Modifier.height(2.dp))
                                         Text(source.config.primaryUrl, fontSize = 11.sp, color = c.textTertiary,

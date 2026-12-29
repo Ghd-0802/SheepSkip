@@ -506,6 +506,8 @@ data class Rule(
     val learnedTap: LearnedTap? = null,
     val learnedRegion: Boolean = false,
     val createdAt: Long? = null,
+    /** 规则创建器 v2：命中并成功执行后 Toast 提示当前规则名称（note）。 */
+    val toastOnMatch: Boolean = false,
 ) {
     val creationTime: Long? get() {
         createdAt?.takeIf { it > 0 }?.let { return it }

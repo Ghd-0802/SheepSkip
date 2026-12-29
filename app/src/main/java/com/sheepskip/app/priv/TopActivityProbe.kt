@@ -1,0 +1,72 @@
+package com.sheepskip.app.priv
+
+import android.content.Context
+import android.os.SystemClock
+
+/**
+ * 特权通道（Shizuku / root / ADB）读取当前聚焦窗口与顶层 Activity。
+ * 行业工具常用的 `dumpsys window` / `dumpsys activity` 方式：
+ *  - mCurrentFocus / mFocusedApp 给出当前获得焦点的窗口标题（Activity 或底部弹窗/Dialog 类名）；
+ *  - topResumedActivity / mResumedActivity 给出真正的顶层 Activity。
+ * 仅由后台线程调用，单次命令有超时；无特权通道时短暂缓存不可用状态，避免频繁探测。
+ */
+internal object TopActivityProbe {
+    private const val COMMAND =
+        "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' ; " +
+            "dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | head -n 2"
+    private val windowToken = Regex("""Window\{[^}]*?\s+u\d+\s+([A-Za-z0-9_.]+)/([A-Za-z0-9_.$]+)""")
+    private val recordToken = Regex("""ActivityRecord\{[^}]*?\s+u\d+\s+([A-Za-z0-9_.]+)/([A-Za-z0-9_.$]+)""")
+
+    data class Top(val pkg: String, val focusedClass: String?, val resumedClass: String?)
+
+    @Volatile private var unavailableUntil = 0L
+
+    fun query(context: Context, timeoutMs: Long = 1_500L): Top? {
+        val now = SystemClock.elapsedRealtime()
+        if (now < unavailableUntil) return null
+        val channel = runCatching { Privilege.detect(context) }.getOrNull()
+        if (channel == null || channel == Privilege.Channel.NONE) {
+            unavailableUntil = now + 8_000L
+            return null
+        }
+        val result = runCatching { Privilege.exec(context, channel, COMMAND, timeoutMs) }.getOrNull() ?: return null
+        return parse(result.output)
+    }
+
+    /** 解析 dumpsys 输出中的聚焦窗口与顶层 Activity（独立函数便于单测）。 */
+    internal fun parse(raw: String): Top? {
+        val text = raw
+        if (text.isBlank()) return null
+        var focusedPkg: String? = null
+        var focusedClass: String? = null
+        var focusedAppPkg: String? = null
+        var focusedAppClass: String? = null
+        var resumedPkg: String? = null
+        var resumedClass: String? = null
+        for (line in text.lineSequence()) {
+            val trimmed = line.trim()
+            when {
+                trimmed.startsWith("mCurrentFocus") -> {
+                    val m = windowToken.find(trimmed) ?: continue
+                    focusedPkg = m.groupValues[1]
+                    focusedClass = m.groupValues[2].let { if (it.startsWith('.')) focusedPkg + it else it }
+                }
+                trimmed.startsWith("mFocusedApp") -> {
+                    val m = recordToken.find(trimmed) ?: continue
+                    focusedAppPkg = m.groupValues[1]
+                    focusedAppClass = m.groupValues[2].let { if (it.startsWith('.')) focusedAppPkg + it else it }
+                }
+                trimmed.startsWith("topResumedActivity") || trimmed.startsWith("mResumedActivity") -> {
+                    val m = recordToken.find(trimmed) ?: continue
+                    resumedPkg = m.groupValues[1]
+                    resumedClass = m.groupValues[2].let { if (it.startsWith('.')) resumedPkg + it else it }
+                }
+            }
+        }
+        val pkg = focusedPkg ?: resumedPkg ?: focusedAppPkg ?: return null
+        val focused = focusedClass?.takeIf { focusedPkg == pkg }
+        val resumed = (resumedClass?.takeIf { resumedPkg == pkg })
+            ?: focusedAppClass?.takeIf { focusedAppPkg == pkg }
+        return Top(pkg, focused, resumed)
+    }
+}

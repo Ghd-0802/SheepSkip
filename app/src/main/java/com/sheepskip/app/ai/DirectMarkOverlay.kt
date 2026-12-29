@@ -13,6 +13,7 @@ import android.view.WindowManager
 import androidx.compose.ui.graphics.toArgb
 import com.sheepskip.app.SkipService
 import com.sheepskip.app.ui.theme.LsColors
+import com.sheepskip.app.ui.theme.recordingFill
 import com.sheepskip.app.ui.theme.recordingSurface
 import com.sheepskip.app.data.RunLog
 import kotlinx.serialization.json.contentOrNull
@@ -128,12 +129,18 @@ internal class DirectMarkOverlay(private val service: SkipService) {
                 result.fold(onSuccess = { frame ->
                     if (learningMode && recordingBatch == 0L) {
                         val notice = com.sheepskip.app.engine.LearningSnapshotStore.notice.value
-                        stop("快照已保存，正在打开本机副本")
-                        if (notice.isNotBlank()) hint(notice)
+                        // 快照学习完成：给完成提示并回到羊跳跳应用；不自动进入快照点选界面。
+                        stop("快照已保存")
+                        val message = if (notice.isNotBlank()) "快照已保存；$notice" else "快照已保存"
+                        android.widget.Toast.makeText(service, message, android.widget.Toast.LENGTH_LONG).show()
+                        com.sheepskip.app.engine.LearningSnapshotStore.pendingHighlight.value = frame.savedAt
                         runCatching { service.startActivity(Intent(service, com.sheepskip.app.MainActivity::class.java)
-                            .putExtra("open_learning_snapshot", frame.savedAt)
+                            .putExtra("highlight_snapshot", frame.savedAt)
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)) }
-                            .onFailure { hint("快照已保存，请回羊跳跳点「打开快照」") }
+                            .onFailure {
+                                com.sheepskip.app.engine.LearningSnapshotStore.pendingHighlight.value = null
+                                hint("快照已保存，请回羊跳跳查看")
+                            }
                         return@captureMarkedFrame
                     }
                     frozen = frame
@@ -328,6 +335,92 @@ internal class DirectMarkOverlay(private val service: SkipService) {
                 PixelFormat.TRANSLUCENT).apply { gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL; y = dp(56) })
             return
         }
+        if (snapshot == null && learningMode) {
+            // 快照悬浮窗：长方形，内部实时显示引擎最近确认的当前页面 Activity；点击仍执行快照，长按停止。
+            val gutter = dp(com.sheepskip.app.ui.theme.recordingGutterDp)
+            val boxW = dp(252) + 2 * gutter
+            val boxH = dp(68) + 2 * gutter
+            layout.orientation = android.widget.LinearLayout.VERTICAL
+            layout.gravity = Gravity.CENTER_VERTICAL
+            layout.setPadding(gutter + dp(14), gutter + dp(4), gutter + dp(14), gutter + dp(4))
+            layout.background = rectSurface(palette)
+            layout.isClickable = true
+            layout.contentDescription = "快照悬浮窗，显示当前页面 Activity，点击抓取快照，长按停止"
+            val title = android.widget.TextView(service).apply {
+                text = "快照 · 点击抓取"
+                textSize = 13f
+                setTextColor(palette.textPrimary.toArgb())
+                setSingleLine(true)
+            }
+            val activityView = android.widget.TextView(service).apply {
+                textSize = 11f
+                setTextColor(palette.textSecondary.toArgb())
+                maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+            }
+            fun activityLine(): String = "当前页：" + (service.engine?.displayActivity() ?: "识别中…")
+            activityView.text = activityLine()
+            layout.addView(title, android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT))
+            layout.addView(activityView, android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT))
+            layout.setOnClickListener { capture() }
+            layout.setOnLongClickListener { stop(); true }
+            val refresh = object : Runnable {
+                override fun run() {
+                    if (bar !== layout || snapshot != null || !state.value.active) return
+                    val next = activityLine()
+                    if (activityView.text.toString() != next) activityView.text = next
+                    handler.postDelayed(this, 300L)
+                }
+            }
+            handler.post(refresh)
+            val metrics = service.resources.displayMetrics
+            val positionKey = "snapshot"
+            val params = WindowManager.LayoutParams(boxW, boxH,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply {
+                gravity = Gravity.TOP or Gravity.LEFT
+                x = ballX.coerceIn(0, maxOf(0, metrics.widthPixels - boxW))
+                y = ballY.coerceIn(0, maxOf(0, metrics.heightPixels - boxH))
+            }
+            com.sheepskip.app.OverlayPosition.restore(service, positionKey, params)
+            params.x = params.x.coerceIn(0, maxOf(0, metrics.widthPixels - boxW))
+            params.y = params.y.coerceIn(0, maxOf(0, metrics.heightPixels - boxH))
+            var downX = 0f; var downY = 0f; var startX = 0; var startY = 0
+            var moved = false; var longPressed = false
+            val hold = Runnable { longPressed = true; stop() }
+            layout.setOnTouchListener { _, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        downX = event.rawX; downY = event.rawY; startX = params.x; startY = params.y
+                        moved = false; longPressed = false
+                        handler.postDelayed(hold, android.view.ViewConfiguration.getLongPressTimeout().toLong())
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        if (kotlin.math.abs(event.rawX - downX) + kotlin.math.abs(event.rawY - downY) > dp(8)) {
+                            moved = true; handler.removeCallbacks(hold)
+                        }
+                        if (moved && bar === layout) {
+                            params.x = (startX + event.rawX - downX).toInt().coerceIn(0, maxOf(0, metrics.widthPixels - boxW))
+                            params.y = (startY + event.rawY - downY).toInt().coerceIn(0, maxOf(0, metrics.heightPixels - boxH))
+                            ballX = params.x; ballY = params.y; wm.updateViewLayout(layout, params)
+                        }
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        handler.removeCallbacks(hold)
+                        if (moved) com.sheepskip.app.OverlayPosition.save(service, positionKey, params)
+                        else if (!longPressed) layout.performClick()
+                    }
+                    MotionEvent.ACTION_CANCEL -> handler.removeCallbacks(hold)
+                }
+                true
+            }
+            bar = layout; wm.addView(layout, params)
+            return
+        }
         if (snapshot == null) {
             button(if (learningMode) "快照" else "标记", ::capture)
             layout.contentDescription = "录制悬浮球，点击标记，长按停止"
@@ -434,10 +527,25 @@ internal class DirectMarkOverlay(private val service: SkipService) {
                     box.centerY() - (labelPaint.ascent() + labelPaint.descent()) / 2, labelPaint)
             }
             private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.accent.toArgb(); style = Paint.Style.STROKE; strokeWidth = dp(2).toFloat() }
+            private val activityLabel = "Activity：" + (tree.activityId?.takeIf { it.isNotBlank() }
+                ?: service.engine?.displayActivity() ?: "未识别")
+            private val bannerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.card.toArgb() }
+            private val bannerText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = palette.textPrimary.toArgb(); textSize = dp(13).toFloat()
+            }
             override fun onDraw(canvas: Canvas) {
                 val origin = IntArray(2).also(::getLocationOnScreen)
                 canvas.drawColor(palette.background.toArgb())
                 if (bitmap != null && !bitmap.isRecycled) canvas.drawBitmap(bitmap, -origin[0].toFloat(), -origin[1].toFloat(), bitmapPaint)
+                // 快照点选（已定格）时在顶部显示当前 Activity，方便确认记录的是哪个页面。
+                val barH = dp(34).toFloat()
+                canvas.drawRect(0f, 0f, width.toFloat(), barH, bannerPaint)
+                val maxWidth = (width - dp(24)).coerceAtLeast(1).toFloat()
+                val shown = if (bannerText.measureText(activityLabel) > maxWidth) {
+                    android.text.TextUtils.ellipsize(activityLabel, android.text.TextPaint(bannerText), maxWidth,
+                        android.text.TextUtils.TruncateAt.MIDDLE).toString()
+                } else activityLabel
+                canvas.drawText(shown, dp(12).toFloat(), barH / 2f - (bannerText.ascent() + bannerText.descent()) / 2f, bannerText)
                 val box = android.graphics.RectF()
                 visible.forEach { node ->
                     val a = node.attr
@@ -490,5 +598,39 @@ internal class DirectMarkOverlay(private val service: SkipService) {
     }
 
     private fun dp(value: Int) = (value * service.resources.displayMetrics.density).toInt()
+
+    /** 快照长方形悬浮条的背景：小圆角矩形 + 柔边，不再是圆形按钮。 */
+    private fun rectSurface(palette: LsColors): android.graphics.drawable.Drawable {
+        val density = service.resources.displayMetrics.density
+        val gutter = (com.sheepskip.app.ui.theme.recordingGutterDp * density).toInt()
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = palette.recordingFill.toArgb()
+            setShadowLayer(6f * density, 0f, 2f * density, 0x4820324A)
+        }
+        val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x66FFFFFF; style = Paint.Style.STROKE; strokeWidth = density
+        }
+        val radius = 8f * density
+        return object : android.graphics.drawable.Drawable() {
+            private val rect = android.graphics.RectF()
+            override fun draw(canvas: Canvas) {
+                rect.set(bounds)
+                rect.inset(gutter.toFloat(), gutter.toFloat())
+                canvas.drawRoundRect(rect, radius, radius, fill)
+                canvas.drawRoundRect(rect, radius, radius, rim)
+            }
+            override fun setAlpha(alpha: Int) {
+                fill.alpha = (palette.recordingFill.toArgb() ushr 24) * alpha / 255
+                rim.alpha = 102 * alpha / 255
+                invalidateSelf()
+            }
+            override fun setColorFilter(filter: android.graphics.ColorFilter?) {
+                fill.colorFilter = filter; invalidateSelf()
+            }
+            @Deprecated("Deprecated in Android")
+            override fun getOpacity() = PixelFormat.TRANSLUCENT
+        }
+    }
+
     private fun remove(view: View?) { if (view != null) runCatching { wm.removeViewImmediate(view) } }
 }

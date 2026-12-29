@@ -56,6 +56,27 @@ internal object ForegroundUpdateChecks {
         val usedMirror: Boolean = false,
     )
 
+    /** 主订阅上次手动更新的结果（成功/失败 + 说明 + 时间），供「修改订阅源」页面展示。 */
+    data class LastUpdate(val ok: Boolean, val message: String, val at: Long)
+
+    private val _mainLastUpdate = MutableStateFlow<LastUpdate?>(null)
+    val mainLastUpdate = _mainLastUpdate.asStateFlow()
+
+    internal fun rememberMainUpdate(context: Context, ok: Boolean, message: String,
+        at: Long = System.currentTimeMillis()) {
+        prefs(context).edit().putBoolean("main_last_ok", ok).putString("main_last_message", message)
+            .putLong("main_last_at", at).commit()
+        _mainLastUpdate.value = LastUpdate(ok, message, at)
+    }
+
+    fun lastMainUpdate(context: Context): LastUpdate? {
+        _mainLastUpdate.value?.let { return it }
+        val p = prefs(context)
+        val message = p.getString("main_last_message", null) ?: return null
+        return LastUpdate(p.getBoolean("main_last_ok", false), message, p.getLong("main_last_at", 0L))
+            .also { _mainLastUpdate.value = it }
+    }
+
     internal fun due(now: Long, success: Long, attempt: Long): Boolean {
         fun elapsed(since: Long, interval: Long) = since <= 0 || now < since || now - since >= interval
         return elapsed(success, DAY_MS) && elapsed(attempt, RETRY_MS)
@@ -130,11 +151,17 @@ internal object ForegroundUpdateChecks {
                 val urls = listOf(source, backup).filter { it.isNotBlank() }.distinct()
                     .mapNotNull { ruleUrl -> declaredEndpoint(context, ruleUrl) }.distinct()
                 var notice: SubscriptionNotice? = null
-                for (url in urls) {
-                    currentCoroutineContext().ensureActive()
-                    val probe = runCatching { SubscriptionClient.checkVersion(url, identity) }.getOrNull() ?: continue
-                    notice = SubscriptionNotice(source, probe.id, probe.version, probe.hasUpdate, probe.message)
-                    break
+                if (urls.isNotEmpty()) {
+                    // 多个版本检查地址并发探测，每个来源硬性 5 秒；超时的直接跳过，按候选顺序取第一个有效结果。
+                    val probes = UpdateNetwork.concurrently(urls) { url ->
+                        runCatching { SubscriptionClient.checkVersion(url, identity) }.getOrNull()
+                    }
+                    for (outcome in probes) {
+                        currentCoroutineContext().ensureActive()
+                        val probe = outcome.getOrNull() ?: continue
+                        notice = SubscriptionNotice(source, probe.id, probe.version, probe.hasUpdate, probe.message)
+                        break
+                    }
                 }
                 val result = notice ?: SubscriptionNotice(source, 0, 0, false,
                     "订阅版本检查暂不可用，可手动更新订阅", ok = false)
@@ -202,6 +229,7 @@ internal object ForegroundUpdateChecks {
                             summary
                         } else result.message
                         if (result.ok) subscriptionUpdated(context, settings, message)
+                        rememberMainUpdate(context, result.ok, message)
                         return@withLock SourceUpdateState(key, if (!result.ok) "failed" else if (result.updated) "updated" else "up_to_date", message, result.version)
                     }
                     val source = settings.auxSource(key) ?: error("该来源已移除")
@@ -231,7 +259,11 @@ internal object ForegroundUpdateChecks {
                 }
             }
         } catch (e: CancellationException) { throw e }
-        catch (e: Exception) { SourceUpdateState(key, "failed", e.message ?: "操作失败，请重试", 0) }
+        catch (e: Exception) {
+            val message = e.message ?: "操作失败，请重试"
+            if (key == "main") runCatching { rememberMainUpdate(context, false, message) }
+            SourceUpdateState(key, "failed", message, 0)
+        }
         finally { _updating.value = null }
     }
 }

@@ -1,5 +1,6 @@
 package com.sheepskip.app.engine
 
+import com.sheepskip.app.customrule.CustomRuleSpec
 import kotlinx.serialization.json.*
 import li.gkd.app.subscription.RawSubscription
 import li.gkd.app.subscription.SubscriptionJson
@@ -61,9 +62,12 @@ internal object GkdRuleDocument {
                 appName = meta?.get("appName")?.jsonPrimitive?.content ?: byApp[model.pkg]?.get("name")?.jsonPrimitive?.content.orEmpty(),
                 learnedRegion = meta?.get("source")?.jsonPrimitive?.content == RuleSource.LEARNED.name &&
                     meta["learnedRegion"]?.jsonPrimitive?.booleanOrNull == true,
-                learnedTap = if (meta?.get("source")?.jsonPrimitive?.content == RuleSource.LEARNED.name)
-                    meta["learnedTap"]?.let { Json.decodeFromJsonElement(LearnedTap.serializer(), it).checked() } ?: LearnedTap()
+                // learnedTap 原只给 LEARNED；规则创建器（USER + builder 元数据）同样需要触摸偏好。
+                learnedTap = meta?.get("learnedTap")
+                    ?.let { Json.decodeFromJsonElement(LearnedTap.serializer(), it).checked() }
+                    ?: if (meta?.get("source")?.jsonPrimitive?.content == RuleSource.LEARNED.name) LearnedTap()
                     else null,
+                toastOnMatch = meta?.get("toastOnMatch")?.jsonPrimitive?.booleanOrNull == true,
                 nativeRuleJson = native.toString(), nativeGroupJson = JsonObject(group - "rules").toString())
                 .also { it.isGlobal = model.pkg.isEmpty() }
         }
@@ -257,6 +261,7 @@ internal object GkdRuleDocument {
             put("type", model.skipType); put("note", model.note); put("appName", model.appName)
             model.createdAt?.let { put("createdAt", it) }
             if (model.learnedRegion) put("learnedRegion", true)
+            if (model.toastOnMatch) put("toastOnMatch", true)
             model.learnedTap?.let { put("learnedTap", Json.encodeToJsonElement(LearnedTap.serializer(), it.checked())) }
         })))
 
@@ -409,6 +414,15 @@ internal object GkdRuleDocument {
 
     class CustomRuleConflict : IllegalArgumentException("规则已变化，已刷新列表，请核对后重新操作")
 
+    /** v2 规则创建器写入的编辑态真源；旧的自定义规则返回 null。 */
+    fun customBuilder(rule: Rule): CustomRuleSpec? {
+        val raw = rule.nativeRuleJson?.let { runCatching { parse(it) }.getOrNull() } ?: return null
+        val builder = ((raw[META] as? JsonObject)?.get("builder") as? JsonObject) ?: return null
+        return runCatching {
+            Json { ignoreUnknownKeys = true }.decodeFromJsonElement(CustomRuleSpec.serializer(), builder)
+        }.getOrNull()
+    }
+
     internal fun currentCustom(models: List<Rule>, original: Rule): Rule {
         require(original.source == RuleSource.USER || original.source == RuleSource.LEARNED)
         val current = models.firstOrNull { it.pkg == original.pkg && it.id == original.id && it.source == original.source }
@@ -420,6 +434,8 @@ internal object GkdRuleDocument {
 
     fun changeCustom(root: JsonObject, original: Rule, edit: CustomEdit?): JsonObject {
         val current = currentCustom(load(root).models, original)
+        if (edit != null && customBuilder(current) != null)
+            throw IllegalArgumentException("该规则由规则创建器创建，请使用规则创建器编辑")
         fun same(r: Rule) = r.pkg == original.pkg && r.id == original.id && r.source == original.source
         if (edit == null) return replace(root, emptyList(), ::same)
         val before = customEdit(current)

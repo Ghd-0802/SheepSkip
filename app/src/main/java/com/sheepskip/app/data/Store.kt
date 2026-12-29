@@ -2,6 +2,13 @@ package com.sheepskip.app.data
 
 import android.content.Context
 import android.system.Os
+import com.sheepskip.app.customrule.CustomRuleCompiler
+import com.sheepskip.app.customrule.CustomRuleDraft
+import com.sheepskip.app.customrule.CustomRuleDraftStore
+import com.sheepskip.app.customrule.CustomRuleSaveOutcome
+import com.sheepskip.app.customrule.CustomRuleSpec
+import com.sheepskip.app.customrule.CustomRuleSpecs
+import com.sheepskip.app.customrule.RuleCreatorHandoff
 import com.sheepskip.app.engine.ActionKind
 import com.sheepskip.app.engine.GkdRuleFormat
 import com.sheepskip.app.engine.GkdRuleDocument
@@ -580,6 +587,112 @@ class Store(private val context: Context) {
                 repo?.auxByApp?.get(original.pkg).orEmpty() + GkdRuleDocument.load(root).models)
         }
         Unit
+    }
+
+    fun customRuleDrafts(): List<CustomRuleDraft> = CustomRuleDraftStore(dir).list()
+
+    fun deleteCustomRuleDraft(id: String) { CustomRuleDraftStore(dir).delete(id) }
+
+    /** 默认名称「自定义规则N」：避开已有本机规则与草稿名称。 */
+    fun nextCustomRuleName(): String {
+        val names = HashSet<String>()
+        synchronized(localRulesLock) {
+            runCatching { loadLearnedRules() + loadUserRules() }.getOrDefault(emptyList())
+                .forEach { names += it.note.trim() }
+            runCatching { CustomRuleDraftStore(dir).list() }.getOrDefault(emptyList())
+                .forEach { names += it.spec.name.trim() }
+        }
+        return CustomRuleSpecs.defaultRuleName(names)
+    }
+
+    /**
+     * 规则创建器（v2）保存：内容完整才编译为本机原生规则并启用；
+     * 不完整时保存为独立草稿（不进入 gkd_local.json，不能启动），并移除同一条已存在的原生规则。
+     */
+    fun saveCustomRuleV2(
+        spec: CustomRuleSpec,
+        editingRule: Rule? = null,
+        editingDraftId: String? = null,
+    ): CustomRuleSaveOutcome {
+        val drafts = CustomRuleDraftStore(dir)
+        val issues = CustomRuleSpecs.validate(spec).toMutableList()
+        if (editingRule != null && spec.pkg != editingRule.pkg) issues += "编辑规则时不能更换所属应用"
+        val now = System.currentTimeMillis()
+        val normalized = spec.copy(name = spec.name.trim(), remark = spec.remark.trim())
+        if (issues.isEmpty()) {
+            val result = runCatching {
+                val saved = synchronized(localRulesLock) {
+                    val root = readNativeRuleDocument()
+                    val load = GkdRuleDocument.load(root)
+                    val existing = editingRule?.let { GkdRuleDocument.currentCustom(load.models, it) }
+                    val draft = editingDraftId?.let { id -> drafts.list().firstOrNull { it.id == id } }
+                    val createdAt: Long
+                    val ruleId: String
+                    val groupKey: Int
+                    if (existing != null) {
+                        createdAt = existing.creationTime ?: now
+                        ruleId = existing.id
+                        groupKey = existing.groupKey
+                    } else {
+                        createdAt = draft?.createdAt ?: now
+                        var stamp = createdAt
+                        while (load.models.any { it.pkg == normalized.pkg && it.id == "user:${normalized.pkg}:$stamp" }) stamp++
+                        ruleId = "user:${normalized.pkg}:$stamp"
+                        val used = load.models.filter { it.pkg == normalized.pkg }.mapTo(hashSetOf()) { it.groupKey }
+                        var key = (stamp and 0x3FFFFFFF).toInt()
+                        while (key in used) key++
+                        groupKey = key
+                    }
+                    val doc = CustomRuleCompiler.compile(normalized, ruleId, createdAt, groupKey)
+                    val rule = GkdRuleDocument.load(doc).models.single()
+                    rule.compile()
+                    require(rule.valid) { "规则编译失败，请检查条件" }
+                    val settings = Settings(context)
+                    val wasOn = existing?.let { settings.isRuleConfiguredEnabled(it) } ?: false
+                    val next = GkdRuleDocument.replace(root, listOf(rule)) { it.pkg == rule.pkg && it.id == rule.id }
+                    writeLocalRuleDocument(JSONObject(next.toString()))
+                    if (existing == null) {
+                        settings.enableConfirmedRule(rule, load.models.filter { it.pkg == normalized.pkg })
+                    } else if (wasOn && normalized.skipType != existing.skipType) {
+                        settings.enableConfirmedRule(rule, load.models.filter { it.pkg == normalized.pkg })
+                    }
+                    rule
+                }
+                if (editingDraftId != null) {
+                    // 先登记「该草稿已转为规则」，避免页面在父状态切换前先看到草稿被删而误报「未找到该草稿」。
+                    RuleCreatorHandoff.remember(saved, fromDraftId = editingDraftId)
+                    drafts.delete(editingDraftId)
+                }
+                saved
+            }
+            val saved = result.getOrNull()
+            if (saved != null) {
+                (context.applicationContext as? com.sheepskip.app.SkipApp)?.repo?.reloadLocal()
+                publishLocalRules()
+                return CustomRuleSaveOutcome(active = true, rule = saved, spec = normalized)
+            }
+            issues += result.exceptionOrNull()?.message ?: "规则编译失败"
+        }
+        // 不完整：先移除已存在的原生规则（同一 id），再把规格写成独立草稿；草稿不进规则库，无法启动。
+        if (editingRule != null) {
+            val removed = synchronized(localRulesLock) {
+                val root = readNativeRuleDocument()
+                val current = GkdRuleDocument.currentCustom(GkdRuleDocument.load(root).models, editingRule)
+                val next = GkdRuleDocument.replace(root, emptyList()) { it.pkg == current.pkg && it.id == current.id }
+                if (next != root) { writeLocalRuleDocument(JSONObject(next.toString())); true } else false
+            }
+            if (removed) {
+                (context.applicationContext as? com.sheepskip.app.SkipApp)?.repo?.reloadLocal()
+                publishLocalRules()
+            }
+        }
+        val existingDraft = editingDraftId?.let { id -> drafts.list().firstOrNull { it.id == id } }
+        val createdAt = editingRule?.creationTime ?: existingDraft?.createdAt ?: now
+        val draftId = editingDraftId ?: ("draft:" + java.util.UUID.randomUUID())
+        val draftSpec = if (normalized.name.isBlank()) normalized.copy(name = nextCustomRuleName()) else normalized
+        val draft = CustomRuleDraft(draftId, createdAt, now, draftSpec)
+        drafts.save(draft)
+        return CustomRuleSaveOutcome(active = false, draft = draft, issues = issues.toList(), spec = draftSpec)
     }
 
     fun upsertUserRule(rule: Rule, confirmed: Boolean = false) = synchronized(localRulesLock) {

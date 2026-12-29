@@ -226,6 +226,11 @@ class RuleEngine(
                 post {
                     lastAutoActionAt = System.currentTimeMillis()
                     runCatching { onRuleHit(record) }.onFailure { RunLog.w("HIT save failed: ${it.javaClass.simpleName}") }
+                    if (rule.toastOnMatch) runCatching {
+                        android.widget.Toast.makeText(service,
+                            rule.note.ifBlank { rule.groupName }.ifBlank { "自定义规则" },
+                            android.widget.Toast.LENGTH_SHORT).show()
+                    }
                     if (ActionFeedbackPolicy.isRecordable(rule))
                         onSkip(record, ActionFeedbackPolicy.shouldPrompt(rule.category, rule.skipType))
                 }
@@ -575,6 +580,26 @@ class RuleEngine(
         }
         currentActivity = act
         currentActivityPkg = owner
+    }
+
+    /**
+     * 悬浮窗 / 快照点选页展示用：当前页面的 Activity 文本。
+     *
+     * 设备上 READY_FOR_DEVICE=true 时旧 onWindowStateChanged 直接返回、currentActivity 从不更新，
+     * 所以优先取 SkipService 无障碍事件入口最近确认的页面名，其次快照提示缓存，最后旧字段。
+     * 全部为只读缓存，不抓节点、不触发匹配或动作。
+     */
+    internal fun displayActivity(): String? {
+        val svc = service as? com.sheepskip.app.SkipService
+        // 优先实时解析窗口栈（focused/active 应用窗口标题，或该包最近确认的页面），
+        // 这样有悬浮层/空类名事件时也能立即拿到当前页面，并回写缓存。
+        svc?.resolveWindowActivity()?.let { (pkg, activity) ->
+            svc.rememberDisplayActivity(pkg, activity)
+            return activity
+        }
+        svc?.currentPageActivityForDisplay()?.takeIf { it.isNotBlank() }?.let { return it }
+        snapshotHint.current()?.activity?.takeIf { it.isNotBlank() }?.let { return it }
+        return currentActivity?.takeIf { it.isNotBlank() }
     }
 
     /**
@@ -3630,13 +3655,22 @@ class RuleEngine(
                 windows.forEach { it.recycle() }
             }
         }
-        val activity = learning.confirm(pkg, windowId, ::focused) ?: snapshotHint.forWindow(pkg,windowId,
+        val confirmed = learning.confirm(pkg, windowId, ::focused) ?: snapshotHint.forWindow(pkg,windowId,
             li.gkd.app.util.monotonicTimeMillis())?.takeIf {
                 focused(windowId)
             }?.activity ?: if (gkdHostDelegate.isInitialized() && focused(windowId))
                 gkdHost.snapshotActivity(pkg,windowId)?.takeIf {
                     com.sheepskip.app.SkipService.learningPageAllowed(pkg,it,service.packageName)
                 } else null
+        // 弹窗/浮层窗口自身的事件类名常不是页面类，或快照开始时没有新的窗口事件；
+        // 引擎已经确认过当前前台页面的真实 Activity 时，用它兜底，避免把能识别的页面记成 null。
+        val windowTitle = (service as? com.sheepskip.app.SkipService)?.resolveWindowActivity(pkg)?.second
+            ?.takeIf { focused(windowId) &&
+                com.sheepskip.app.SkipService.learningPageAllowed(pkg, it, service.packageName) }
+        val activity = confirmed ?: windowTitle ?: currentActivity?.takeIf {
+            currentActivityPkg == pkg && focused(windowId) &&
+                com.sheepskip.app.SkipService.learningPageAllowed(pkg, it, service.packageName)
+        }
         if (activity == null && RunLog.isEnabled()) RunLog.event("snapshot.page", "pkg" to pkg,
             "windowId" to windowId, "reason" to (learning.rejection ?: "unrecognized_activity"))
         // A user-requested snapshot is owned by its live app/window root, not a page name.

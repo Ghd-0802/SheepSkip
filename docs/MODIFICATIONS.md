@@ -1,0 +1,777 @@
+# SheepSkip 定制修改总说明（复现 / 随官方更新重打）
+
+> 适用基线：官方仓库 `https://github.com/Daoqingjun/SheepSkip`，版本 2.6.204，提交 `6cc0f13`（`main`）。
+> 本文档覆盖 2026-12-29 本轮全部定制改动：需求背景、设计方案、技术方案、涉及文件、复现步骤、随官方版本更新后重新应用的方法。
+> 完整的统一补丁见 `docs/reapply/custom-modifications.patch`（相对上述基线提交生成）。
+
+---
+
+## 1. 改动总览
+
+| 编号 | 需求 | 改动摘要 |
+|---|---|---|
+| R1 | 新增「规则创建器」：自定义规则全新创建流程 | 入口按钮 → 规则创建页（规则描述 / 规则配置 / 最终操作）；快照瀑布流选择；元素/范围/坐标点选；多元素规则 AND；编译为原生 GKD 规则执行 |
+| R2 | 默认名称「自定义规则N」；内容不全可保存但不能启动 | 默认命名 + 独立草稿存储 `custom_rule_drafts.json`；草稿无启用开关；补全后转为原生规则才可执行 |
+| R3 | 元素层级点选与原生快照点选粒度不一致，小内容点不到 | 新增 `SnapshotHitPicker`：收集点击点全部可见命中按面积从小到大排序，上一层/下一层在候选集内切换 |
+| R4 | 开启快照学习有 Toast，移除 | `RulesPage` 成功开启快照学习不再弹 Toast，仅保留失败/门禁提示 |
+| R5 | 快照学习完成后不自动进入快照点选界面；给完成提示并回到应用 | `DirectMarkOverlay` 保存成功后 Toast「快照已保存」并拉回 `MainActivity`（不带 `open_learning_snapshot`） |
+| R6 | 抓完快照切回应用时最新快照呼吸点亮 3 秒标识最新（仅快照切回触发） | 一次性信号 `LearningSnapshotStore.pendingHighlight`（Intent `highlight_snapshot` 兜底）；列表播放 3 秒柔光泛光 +「最新」徽标；其它返回/进入不闪烁 |
+| R7 | 去除「此安装包不是官方发布，跳过功能已停用」校验提示 | 移除 `SkipService` 官方签名闸门与 `signatureRejected` 状态；自签名构建可正常运行 |
+| R8 | 保存修改后移除「规则已生效」提示 | 规则创建页保存生效不再弹 `Store.CONFIRMED_RULE_MESSAGE`；仅保存为草稿时保留提示 |
+| R9 | 每个自定义规则可开启命中 Toast 提示当前规则名称 | 规则描述新增「命中时 Toast 提示」开关 → `CustomRuleSpec.toastOnMatch` → `_sheepskip.toastOnMatch` → `Rule.toastOnMatch`；成功执行回调里 Toast 显示 `rule.note`（无障碍/自动化两条路径） |
+| R10 | 增加第三种点击方式「元素中心点击」：元素中心点计算 + 触摸中心点，解决部分元素不响应点击事件 | 新增 `ActionType.CENTER_CLICK("元素中心点击")`；设置目标同元素点击；编译为 `action = "clickCenter"` 且不写 `position` → 原生按命中节点矩形计算中心点，走 `ClickCenter` 触摸（自动/手势/特权输入）而非 `ACTION_CLICK` |
+| R11 | 编辑自定义规则最底部新增「规则快捷测试」：瀑布流多选快照，校验不同场景下每个元素的识别准确度，不执行最终操作 | 新 `RuleQuickTest` 用 GKD 选择器引擎在快照节点树上逐条求值元素条件；`SnapshotMultiPickerDialog` 多选快照；`RuleTestResultDialog` 按快照展示每个元素的通过/未通过与命中节点数；全程只读，不点击/不触摸 |
+| R12 | 编辑自定义规则点击保存后不退出页面，点击左上角返回才退出 | 保存成功不调用退出回调；通过 `onPersisted(pkg, ruleId, draftId)` 同步编辑身份（新建完整规则→编辑该规则；新建草稿→编辑该草稿；草稿补全→编辑新规则；规则改不完整→编辑草稿）；`CustomRuleSaveOutcome.spec` 回填规范化规格；仅返回时离开 |
+| R13 | 每条元素规则的匹配条件文本框增加显示与编辑功能 | 新增 `ElementRule.selectorOverride` 与 `ElementSelectorBuilder.effectiveSelector`；`ElementRuleCard` 显示可编辑的 OutlinedTextField「匹配条件（GKD 选择器，可编辑）」，手动编辑覆盖自动生成结果并可「恢复自动」；切换匹配方式/比较/数值/范围时恢复自动；校验、编译、快捷测试统一使用生效选择器 |
+| R14 | 执行动作与原版统一对齐（点击/节点点击/坐标点击/长按/节点长按/坐标长按/返回/滑动） | `ActionType` 重排为原版 8 动作 + 旧版兼容 `SCREEN_CLICK`；用 `@SerialName` 兼容旧枚举值；编译到原生 `click/clickNode/clickCenter/longClick/longClickNode/longClickCenter/back/swipe`；滑动补齐方向（上/下/左/右）与时长 50–2000ms；触摸方式仅在点击类动作显示；旧版固定屏幕坐标点击仅保留兼容不进入新选项 |
+| R15 | 最终动作语义调整：点击/长按改为自定义坐标位置；中心点点击/中心点长按独立命名；滑动改为拖线选两点并记录方向 | `ActionType`：`CLICK`=快照自选坐标点击（根锚点+position 比例）、`LONG_CLICK`=自选坐标长按、`CLICK_CENTER("中心点点击")`、`LONG_CLICK_CENTER("中心点长按")`、`CLICK_NODE`/`LONG_CLICK_NODE` 走目标元素节点事件、`SWIPE` 在快照上拖线记录 `swipeStart/swipeEnd` 归一化两点与 `swipeDirection`、`BACK`；旧 `ELEMENT_CLICK/COORDINATE_CLICK/CENTER_CLICK` 序列化名兼容 |
+| R16 | 快照选点生成的 GKD 选择器增强：类名回退（如 ImageView）或同标识不唯一时加入框体尺寸与目标层级，仍冲突再补 index/位置 | `ElementSelectorBuilder.identity(node,pkg,tree)`：仅类名或重复标识时追加 `[width=W && height=H][depth=D]`；仍重复追加 `[index=I]`；再重复追加 `[left=L && top=T]`；强且唯一标识不追加；快照页传整棵树节点 |
+| R17 | 修复草稿补全保存后误报「未找到该草稿，可能已被删除」 | 新增 `RuleCreatorHandoff` 短时交接缓存：Store 在删除草稿前登记 `draftId → 新规则`；草稿分支发现草稿已消失但存在该映射时自动 `onPersisted(savedRule.pkg, savedRule.id, null)` 切到新规则（显示「正在打开已保存的规则…」）；规则分支查不到时先用交接缓存兜底并触发一次重载重试，仍缺失才报「未找到这条规则」 |
+| R18 | 从编辑自定义规则页返回应回到「应用下的规则」页而不是自定义名单根页 | `CustomRulesPage` 选中包状态提升到 `MainActivity.customListPkg`（`rememberSaveable`），通过 `selectedPkg/onSelectPkg` 受控；进入规则创建页时保留该状态，返回后 `CustomRulesPage` 恢复到该应用的规则列表页 |
+| R19 | 「我确认按应用范围匹配」勾选保存后重新进入仍应保持勾选 | `CustomRuleSpec` 新增持久化字段 `scopeConfirmed: Boolean = false`；勾选框读写 `spec.scopeConfirmed`；`CustomRuleSpecs.validate` 直接校验该字段（不再由 Store 单独传参）；更换匹配窗口快照时重置为 `false`；草稿/规则元数据随规格往返保留 |
+| R20 | 自定义名单增加导入/导出：可导出全部或勾选应用的自定义规则为配置文件，并可再次导入 | 自定义名单顶部新增「导入」「导出」按钮；导出弹窗按应用勾选（默认全选）→ SAF 创建 `.json` 文件，内容为 GKD 兼容订阅文档（`CustomRuleTransfer.buildExport` → `GkdRuleDocument.fromModels(id=2026122901, name="羊跳跳自定义规则")`，保留 `_sheepskip.builder` 等元数据）；导入用 SAF 选文件 → `RuleBackup.readDocument` + `parseBackup`（兼容 GKD 原生订阅、羊跳跳备份、李跳跳规则库、JSON5/TXT）→ 转出 `nativeRulesText` → `Store.importNativeRules` 按应用/分组 key 合并（同 key 同名组整体替换，不影响草稿与设置）→ 重载仓库与 `AppState` 规则并 `AutomationRuntime.reloadCurrentRules()` |
+| R21 | 匹配方式新增「模糊文本」：输入关键字后自动生成文本包含匹配条件 | `MatchMode.FUZZY_TEXT("模糊文本")`；`ElementRule.keyword`（最长 50 字，持久化）；`ElementSelectorBuilder.selectorFor` 生成 `[text*="关键字"]`（转义 `\` 与 `"`、压缩空白）；校验关键字非空；元素规则卡显示「模糊匹配关键字」输入框；切换到该模式自动用元素文本/描述预填关键字；手动编辑匹配条件仍优先 |
+| R22 | 修复快照未识别 Activity（如 `com.luna.music` 首页 `com.luna.biz.main.main.MainActivity`），导致自定义规则缺页面限定 | `SkipService` 传给快照页面提示的活动类判定与运行时一致（清单内 Activity 或 `WindowPageClass.isPage(..., declared=false)` 的插件页/代理页）；`RuleEngine.markedActivity` 在 confirm/hint/snapshotActivity 都取不到时，用引擎已确认的 `currentActivity`（同包且目标窗口聚焦）兜底；快照保存后 `tree.activityId` 非空，编译规则带 `activityIds` |
+| R23 | 规则创建器支持手动填写 Activity，且可填写多个 | `CustomRuleSpec` 新增持久化字段 `activityIds: List<String> = emptyList()`；规则描述区新增多行输入框「Activity（可手动填写多个，每行一个）」：按换行/逗号/分号分隔去重，支持「填入」快照识别的页面；手填列表非空时覆盖快照 `activityId`，为空时回退快照识别页面；`CustomRuleCompiler` 输出 `activityIds` 数组；`CustomRuleSpecs.effectiveActivityIds` 统一供校验（是否需应用范围确认）与编译使用；切换应用重置手填列表 |
+| R24 | 快照悬浮窗改为长方形，内部实时显示当前读取到的页面 Activity 文本，仍点击进行快照 | `DirectMarkOverlay` 学习模式下未定格时的悬浮按钮由 56dp 圆形改为约 252×68dp 的圆角矩形悬浮条（`rectSurface` 自绘背景），第一行「快照 · 点击抓取」，第二行「当前页：<Activity>」每 300ms 从 `RuleEngine.displayActivity()` 刷新，未识别时显示「识别中…」；点击仍调用 `capture()`，长按停止，支持拖动并沿用 `snapshot` 位置记忆 |
+| R25 | 订阅更新每个来源最多等待 10 秒，无响应直接跳过；多源并发获取下载 | 新增 OkHttp `ruleClient`（connect/read/write/callTimeout 均为 10s，跟随 http/https 重定向，不自动重试）与 `UpdateNetwork.concurrently`（守护线程池并发 + 统一 10s 截止）；主订阅主/备链接并发拉取并按主→备优先级提交第一个有效结果；辅助源主链接与镜像并发下载（生产 wrapper 传 `concurrent=true`，注入式单测默认串行保持原语义）；前台版本探测两地址并发；失败原因逐源列出，超时项标记「5秒无响应，已跳过」 |
+| R26 | 修复矩形快照悬浮窗一直显示「当前页：识别中…」 | 根因：设备上 `GkdExecutionHost.READY_FOR_DEVICE=true`，`RuleEngine.onWindowStateChanged` 首行即 return，`RuleEngine.currentActivity` 永不更新。改为 `SkipService` 无障碍窗口状态分支记录 `displayPageActivity`（`verifiedActivity` 结果，保留上次有效页面；切到新包且无类名时清空），`RuleEngine.displayActivity()` 优先读它，其次 `snapshotHint.current()?.activity`，最后旧 `currentActivity` |
+| R27 | 快照点选时在顶部显示当前 Activity | `SnapshotPickViewer` 顶栏下方新增 `Activity：<快照页面或未识别>` 文本（调整顶部 padding 不再叠加）；`DirectMarkOverlay.showMarker` 定格遮罩在 `onDraw` 顶部绘制 34dp 条，显示 `tree.activityId`（无则 `displayActivity()`，再无则「未识别」，超宽 MIDDLE 省略） |
+| R28 | 在「修改订阅源」页面显示上次更新成功/失败结果 | `ForegroundUpdateChecks` 新增 `LastUpdate(ok, message, at)`、`mainLastUpdate` StateFlow 及 `rememberMainUpdate`/`lastMainUpdate`（SharedPreferences `main_last_ok/message/at` 持久化）；`updateSource("main")` 成功/失败/异常时写入；`SourcesPage` 主订阅行显示「上次更新成功/失败 · MM-dd HH:mm」+消息（同步中显示「主订阅同步中…」，无记录时回退版本提示/保存提示/默认文案）；辅助源行显示「上次更新成功/失败 · 时间 · 状态」失败 error 色、最多 3 行 |
+| R29 | 订阅超时改 10 秒；Activity 立即读取增强；快照点选页顶部显示 Activity；模糊文本按原身份字段选择 desc/text | `UpdateNetwork.RULE_TIMEOUT_MS = 10_000L`（含 OkHttp callTimeout）；`SkipService.resolveWindowActivity()` 读取 focused/active 应用窗口 title + 根包名归属并缓存（事件分支与 `RuleEngine.displayActivity/markedActivity` 兜底，无需切 App）；`SavedLearningControls` 「快照选点」顶部新增 Activity 文本；`ElementSelectorBuilder.selectorFor` 的 `FUZZY_TEXT` 不再拼接原精确 vid/id/desc/text 条件，desc 身份生成 `[visibleToUser=true][desc*="关键词"]`、text 身份生成 `[visibleToUser=true][text*="关键词"]` |
+| R30 | 宽度判断不再把高度作为自动条件；高度判断保留固定宽度 + 动态高度参数；悬浮层不再导致 Activity 识别失败 | `ElementSelectorBuilder.selectorFor`：WIDTH 输出 `语义标识+visibleToUser+[width op value]`（去掉固定宽高/层级等 auto 几何块）；HEIGHT 输出 `语义标识+visibleToUser+[width=W][height op value]`；`SkipService` 窗口状态事件忽略本应用/系统UI/输入法对 `displayPageActivity` 的覆盖；`resolveWindowActivity()` 在窗口标题非 Activity 时回退该聚焦/活动窗口所属包 `lastRealActivity`（改用 ConcurrentHashMap）；`RuleEngine.displayActivity()` 优先实时窗口栈解析再回退缓存 |
+| R31 | 核心跳过引擎在悬浮层存在时不再被窗口事件干扰 | `GkdExecutionHost.event` 对 `TYPE_WINDOW_STATE_CHANGED` 忽略本应用包及 `windowId` 属于非 `TYPE_APPLICATION` 窗口（辅助功能悬浮条/系统/输入法窗口等）的事件，避免 `input.windowState` 把当前窗口或前台切到悬浮层并 `invalidatePage()`；`SkipService` 传给 `enqueueNativeEvent` 的 activity lambda 在类名不是页面时追加 `resolveWindowActivity(pkg)?.second` 兜底，使悬浮层/弹窗窗口事件仍携带真实前台 Activity，规则按 activityIds 继续匹配 |
+| R32 | 快照瀑布流改成分页懒加载：首屏 6 张，滑到底部再加载后续 | `LearningSnapshotStore.savedTimes()` 只按文件名解析时间戳（不读节点树）；新增 `SnapshotPager`（每页 6 张，按游标逐页 `archive.load` 并按应用过滤、跳过损坏/录制快照）；`SnapshotPickerDialog` 与 `SnapshotMultiPickerDialog` 改用 `LazyVerticalStaggeredGrid` state + `derivedStateOf` 检测滚动接近底部自动加载，并有「加载更多」footer；不再调用 `archive.list()` + 全量 `load()` 双重解析全部快照 |
+| R33 | 悬浮层/最近任务返回/底部弹窗（DesignLabMorePanelBottomSheetDialog）场景的 Activity 实时识别 + Shizuku 特权探测 | `WINDOWS_CHANGED` 分支同步刷新显示缓存；`resolveWindowActivity` 标题结果写回 `lastRealActivity`、`rememberDisplayActivity` 同步记录；接受跨包的 `Dialog/Fragment/Activity` 页面类（`DesignLabMorePanelBottomSheetDialog`、`AnimatedCommercialSheetDialog`）用于显示与核心引擎 activity，保留包内 `.dialog.` 噪声过滤；新增 `priv/TopActivityProbe`：经 Shizuku/root/ADB 通道执行 `dumpsys window`（`mCurrentFocus/mFocusedApp`）+ `dumpsys activity activities`（`topResumedActivity`），后台节流解析并缓存聚焦窗口类与顶层 Activity，`resolveWindowActivity()` 优先使用 |
+| R34 | 主引擎（GkdExecutionHost）也接入 Shizuku/root/ADB 特权页面同步 | 新增 `ForegroundWindowTracker.updateCurrentActivity(appId, activity)`（只修正当前已选窗口的 activity，不新建窗口归属）；`GkdExecutionInput.externalActivity(appId, activity, policy)`（仅接受当前前台/挂起包、更新当前窗口 activity、触发前台观察与 `confirmationBoundary` 更新）；`GkdExecutionHost.confirmPrivilegedPage(pkg, activity)`（不在暂停/无目录时生效，变化时诊断 `native.activity privileged_page` 并 `confirmForeground()` 重新根确认）；`RuleEngine.applyPrivilegedActivity`；`SkipService` 特权探测线程在缓存/显示更新后通过 `engine.post` 调用主引擎同步 |
+| R35 | 修正主引擎特权同步：主引擎使用真实顶层 Activity（topResumedActivity），显示仍用聚焦窗口类；修复探测结果被事件时间戳误丢弃 | `SkipService.requestPrivilegedActivityProbe()` 分别缓存 `privilegedPage`（显示：聚焦窗口类优先）与 `privilegedResumed`（主引擎：`topResumedActivity`，无则仅接受 Activity/Fragment 结尾的 focused 类）；`applyPrivilegedActivity` 只传 resumed Activity，避免悬浮层/底部弹窗的 Dialog 类覆盖主引擎 `topActivity` 导致限定 MainActivity 的订阅规则失配；`enqueueNativeEvent` activity lambda 增加 `freshPrivilegedResumed(pkg)` 优先兜底；探测结果不再因同包普通事件更新 `displayPageAt` 而被丢弃，仅在探测期间已切到其他应用（`displayPagePkg != top.pkg`）时丢弃旧包结果 |
+| R36 | 撤回 R34/R35 的主引擎特权同步，恢复到 R33 成功版本（悬浮层聚焦窗口类识别正常） | 删除 `RuleEngine.applyPrivilegedActivity`、`GkdExecutionHost.confirmPrivilegedPage`、`GkdExecutionInput.externalActivity`、`ForegroundWindowTracker.updateCurrentActivity`、`SkipService.freshPrivilegedResumed/privilegedResumed` 及对应单测；`SkipService` 探测线程恢复 `now >= displayPageAt` 条件且不再向主引擎推特权结果；`enqueueNativeEvent` activity lambda 恢复 `displayEventPage(pkg, cls) ?: resolveWindowActivity(pkg)?.second`（悬浮层 Dialog 类在显示与主引擎事件 Activity 中重新生效）。R34/R35 仅作为历史记录保留 |
+| R37 | 悬浮层识别再次修复：保留 R33 解析路径，修正特权探测结果被同包/系统事件误丢弃 | `SkipService.requestPrivilegedActivityProbe()` 的接受条件由 `now >= displayPageAt` 改为 `!switchedAway`：只有探测期间确实切到另一个真实应用（显示包不是本应用、systemui、桌面 home 包）才丢弃；本应用悬浮条/系统 UI/桌面事件刷新缓存不再丢弃更准确的聚焦窗口类结果；新增 `homePackageName` 缓存。同时建立本地 git 分支与检查点提交 |
+
+**未改动**：`UpdateChecker` 对下载更新包的签名校验（提示「安装包签名不符」，与 R7 不是同一处）；手动「打开快照」入口；快照学习/录制主流程；旧自定义规则字段编辑逻辑（仅对 v2 构建规则加了互斥保护）。
+
+---
+
+## 2. 设计与需求方案
+
+### 2.1 规则创建器（R1）
+
+**入口**：规则页 → 自定义规则子页 → 「快照学习」下方新增 `创建自定义规则` 按钮（`RulesPage.kt`）。
+
+**页面（`RuleCreatorPage.kt`）**：全屏子页，三大区块 + 底部保存栏：
+
+1. **规则描述**
+   - 名称（必填，≤40 字）、备注（选填，≤200 字）、分类（沿用 `SkipType` 芯片）、次数重置（`activity` 页面切换 / `app` 应用重开 / `match` 重新匹配）。
+   - 匹配窗口：从快照瀑布流选择一张快照，锁定 `pkg / appName / activityId / width / height / savedAt / windowId`。未识别 Activity 且未设置匹配时长时，需勾选「我确认按应用范围匹配」。
+   - 命中时 Toast 提示：开关（默认关闭）；开启后规则命中并成功执行时弹出 Toast，显示当前规则名称。
+2. **规则配置**（标题栏右侧 `+`）
+   - 点击 `+`：先要求已选匹配窗口；弹出快照瀑布流弹窗（2 列 `LazyVerticalStaggeredGrid`，截图缩略图，无截图时用节点布局兜底，显示时间/尺寸/控件数）。
+   - 点击快照 → 快照展示界面（元素选点模式）：绘制截图 + 节点边框；点击选中；`上一层` / `下一层` 在点击点全部命中候选（按面积从小到大）中切换；显示元素摘要与边界；`确定` 生成元素规则。
+   - 元素规则区块（`ElementRuleCard.kt`）：名称默认「元素规则N」（N 取未占用最小序号，可点击编辑，≤20 字）、元素摘要、匹配方式下拉、按模式显示参数、删除。
+   - 匹配方式（`MatchMode`）：
+     | 模式 | 语义 |
+     |---|---|
+     | 存在 `EXISTS` | 元素标识在当前窗口树中存在 |
+     | 不存在 `NOT_EXISTS` | 元素标识不存在 |
+     | 坐标范围判断 `RANGE` | 元素存在，且边界**完整落在**拖拽矩形内（`left>=x1 && top>=y1 && right<=x2 && bottom<=y2`） |
+     | 元素高度判断 `HEIGHT` | 大于 / 小于 / 等于输入像素值；默认取快照元素高度 |
+     | 元素宽度判断 `WIDTH` | 同上；默认取快照元素宽度 |
+     - 坐标范围：切换到该模式且尚无范围时自动打开快照展示界面的范围拖拽模式；像截图一样拖动矩形，实时显示 `x1,y1,x2,y2`，底部 `重新选择` / `确定`；区块内「规则：元素存在，且位于以下范围」「范围：x1,y1,x2,y2」只读展示，可点 `重新选择` 再次拖拽。
+   - **匹配条件文本框（R13）**：区块底部新增「匹配条件（GKD 选择器，可编辑）」多行输入框，显示当前生效选择器（自动生成或手动覆盖），可直接编辑；手动编辑后提示「已手动编辑匹配条件；切换匹配方式/参数会恢复自动生成」并出现「恢复自动」；切换匹配方式、比较方式、数值或重新拖拽范围会清除手动覆盖并重新生成。
+   - **选择器去重/增强（R16）**：自动生成时若只能回退到类名（如 `[name="android.widget.ImageView"]`）或同标识在快照中不唯一，会追加框体尺寸 `[width=W && height=H]`、目标层级 `[depth=D]` 作为匹配参考；仍无法区分时再追加同级 `[index=I]`，最后追加 `[left=L && top=T]`；有稳定 vid/id/唯一文案/描述时保持精简不变。生成结果直接显示在上面的可编辑文本框中，可再手动调整。
+   - 多条元素规则为 **AND** 关系；上限 10 条。
+3. **最终操作**
+   - **8 种互斥动作**（3 列排列）：点击 / 节点点击 / 中心点点击 / 长按 / 节点长按 / 中心点长按 / 返回 / 滑动。
+     - 点击（`CLICK`）：按快照中选定的**自定义位置**点击（快照上点选坐标，归一化后按窗口比例换算，触摸执行；不依赖节点点击事件）。
+     - 节点点击（`CLICK_NODE`）：对目标元素直接发送节点 `ACTION_CLICK`（不产生触摸）。
+     - 中心点点击（`CLICK_CENTER`）：触摸匹配目标元素当前中心（不发送节点点击事件），按触摸方式（自动/无障碍手势/特权输入）+ 点击时长执行；适合不响应点击事件的控件。
+     - 长按（`LONG_CLICK`）：在快照中选定的**自定义坐标位置**长按（触摸约 500ms）。
+     - 节点长按（`LONG_CLICK_NODE`）：对目标元素直接发送 `ACTION_LONG_CLICK`。
+     - 中心点长按（`LONG_CLICK_CENTER`）：触摸匹配目标元素当前中心长按 500ms。
+     - 返回（`BACK`）：系统返回键。
+     - 滑动（`SWIPE`）：点击「设置滑动线」进入快照展示界面**拖动划线选择起点与终点**，记录两点归一化坐标与方向（水平/垂直位移绝对值大者决定上滑/下滑/左滑/右滑），设置滑动时长（毫秒，50–2000，默认 300），触发时按两点比例执行滑动。
+     - 兼容：旧草稿 `COORDINATE_CLICK`（屏幕点）解码为新 `CLICK`（语义一致）、`CENTER_CLICK` → `CLICK_CENTER`；旧 `ELEMENT_CLICK` → `LEGACY_CLICK("元素点击（旧）")`（可点节点 ACTION_CLICK 否则中心），仅在现有规则为该类型时显示芯片。
+     - 触摸方式配置仅在 点击 / 中心点点击 / 旧版元素点击 时显示（长按、滑动、返回不使用触摸路由）。
+   - 「设置目标」按钮按动作切换：点击/长按 → 「设置点击位置 / 设置长按位置」，进入快照展示界面点选坐标（不渲染节点边框、十字标记）；节点点击/中心点点击/节点长按/中心点长按 → 「设置目标」进入元素选点（节点边框 + 层级微调）；滑动 → 「设置滑动线」进入拖线选两点；返回不显示目标按钮。摘要分别显示坐标百分比、目标元素或「方向：x滑 · 起点(…) → 终点(…)」。
+   - 动作配置（按所选动作显示）：动作延迟（毫秒）、最多次数、动作冷却（毫秒）；滑动额外显示方向（由划线自动得出）与滑动时长；折叠「高级参数」含匹配时长（毫秒）、匹配延迟（毫秒）。
+   - 切换动作保留已选目标/坐标/滑动线草稿（切回时恢复显示）。
+
+**编辑已有规则**：自定义名单中点击编辑，若规则元数据带 `_sheepskip.builder` 则进入规则创建页编辑；否则沿用旧弹窗。编辑时不能更换所属应用（快照选择器仅列出该应用快照，Store 再校验）。
+
+### 2.8 页面流转与勾选持久化修复（R17–R19）
+
+- 草稿补全保存：Store 删除草稿并生成规则前，先通过 `RuleCreatorHandoff.remember(saved, fromDraftId = draftId)` 登记映射；即使页面草稿修订号先刷新，草稿分支也能识别「已转为规则」，自动切换到新规则编辑态，不再闪现「未找到该草稿，可能已被删除。」
+- 规则分支若暂时读不到刚保存的规则：优先使用 `RuleCreatorHandoff.recent(pkg, id)` 兜底；仍缺失时显示「正在读取规则…」并重载一次本机规则，确认不存在才显示「未找到这条规则，可能已被删除。」
+- 返回路径：编辑规则页返回（左上角或系统返回）关闭创建页后，回到进入前的自定义名单层级——若从某应用下的规则页进入，则回到该应用的规则列表（由 `MainActivity.customListPkg` 保留选中包），而不是自定义名单根列表。
+- 「我确认按应用范围匹配」：勾选值存入 `CustomRuleSpec.scopeConfirmed`，随完整规则元数据或草稿文件保存；重新进入编辑（规则或草稿）读取规格时复选框保持已勾选；更换匹配窗口快照会重置为未确认。
+
+### 2.9 自定义名单导入导出（R20）
+
+- 入口：自定义名单页 `LazyColumn` 顶部（提示文本之后）新增一行两个按钮「导入」「导出」（`BuilderPillButton`）。列表为空时导出提示「暂无可导出的自定义规则」并 Toast。
+- 导出：点击「导出」打开「导出自定义规则」弹窗：顶部「全选（全部应用 · N 条）」复选行，下面按应用名排序列出每个应用（`AppIcon` + 应用名 + 包名 + 规则条数 + 复选框），默认全部应用勾选；确认按钮显示「导出（N 条）」，未勾选时置灰无动作。确认后关闭弹窗并用 SAF `ACTION_CREATE_DOCUMENT` 以 `application/json` 创建默认文件名「羊跳跳-自定义规则-yyyyMMdd-HHmmss.json」，写入 UTF-8 的 GKD 兼容配置；完成后提示「已导出 N 条自定义规则（GKD 兼容配置）」并 Toast。只导出实际规则（`USER` + `LEARNED` 分组，来自 `localDocuments`），草稿不参与导出。
+- 导出格式：`GkdRuleDocument.fromModels(selected, id = 2026122901L, name = "羊跳跳自定义规则")` 生成的标准 GKD 订阅文档——`id` / `name` / `version` / `apps[].id` / `apps[].groups[].key, name` / `groups[].rules[]`（含 `matches`、`action`、`position`、`swipeArg`、`actionCd` 等原生字段）以及每条规则的 `_sheepskip` 元数据（`builder` 完整 v2 规格、`id`、`source`、`category`、`type`、`toastOnMatch`、`learnedTap`）。同一文件可被规则创建器继续识别编辑，也可被本应用「导入」或标准 GKD 式导入流程读取。
+- 导入：点击「导入」用 SAF `ACTION_OPEN_DOCUMENT`（`type = */*`）选择文件；读取后弹出「导入自定义规则」确认弹窗，显示识别到的来源（如「GKD 规则库」「羊跳跳备份」「李跳跳规则库」）、自学习规则条数、自定义规则条数；存在转换说明或未转换项时展示说明并需勾选「我已了解转换说明，仅导入上述规则」；确认按钮置灰规则：没有可导入规则、解析出错或未确认说明时不可点。确认后调用 `Store.importNativeRules(nativeRulesText)` 合并写入本机 `gkd_local.json`，随后刷新 `repo.reloadLocal()`、`AppState.learnedRules/userRules`、`AutomationRuntime.reloadCurrentRules()`，关闭弹窗并提示「已导入 N 条规则（来源，GKD 兼容配置）」。导入不修改草稿、分类开关与设置。
+- 合并语义：`GkdRuleDocument.merge(当前本机文档, 导入文档)` 按应用 `id` 与组 `key` 合并；同 key 同名的组整体替换，未提及的应用/组/规则原样保留。
+
+### 2.10 模糊文本匹配与快照 Activity 识别（R21–R22）
+
+- 规则创建页元素规则的「匹配方式」下拉新增 **模糊文本**：选中后显示「模糊匹配关键字」输入框，输入的关键字随规格保存，并自动生成 GKD 选择器条件 `[text*="关键字"]`（与元素标识拼接在同一节点上，例如 `[vid="btn_close"][visibleToUser=true][text*="明日提示"]`），规则以关键字包含关系触发「元素存在」。
+- 关键字最长 50 字；为空时校验给出「请输入模糊匹配关键字」；含 `\`、`"` 或多余空白时自动转义/压缩，保证选择器可被 GKD 引擎解析；手动编辑下方「匹配条件（GKD 选择器，可编辑）」仍优先于自动生成。
+- 切换到模糊文本时若关键字为空，自动用元素文本（无文本则描述）预填，可直接改短；再次切换回其他模式不会清空已填关键字。
+- 快照 Activity 识别：`SkipService` 事件入口传给 `enqueueNativeEvent` 的类名判定由「清单中声明的 Activity」放宽为与运行时一致（`isDeclaredActivity` 或 `WindowPageClass.isPage(pkg, cls, declared=false)`），插件页、小程序容器、代理 Activity 不再被快照页面提示丢弃；`RuleEngine.markedActivity` 在 confirm / snapshotHint / gkdHost 都取不到时，追加引擎已确认的 `currentActivity`（需 `currentActivityPkg == pkg` 且目标窗口聚焦、页面合法性通过）兜底。快照保存时 `tree.activityId` 记录到真实页面（含跨包类名如 `com.luna.biz.main.main.MainActivity`），编译出的规则带 `activityIds`。
+- 已有导出文件里 `activityId: null` 的「关闭明日提示」规则本身可加载、可编译为应用范围匹配（`activityIds` 缺省不拦截）；要让其带上页面限定，需用本版重新拍一次快照。
+
+### 2.11 手动 Activity 列表与矩形快照悬浮窗（R23–R24）
+
+- 规则创建页「① 规则描述」中新增多行输入框 **Activity（可手动填写多个，每行一个）**：
+  - 可直接输入一个或多个页面 Activity，按换行、英文/中文逗号、分号自动拆分、去首尾空白并去重（最多 12 个，单个不超过 200 字，名称内不能含空白）；例如首页与弹窗页各写一行：
+    - `com.luna.biz.main.main.MainActivity`
+    - `com.luna.biz.hybrid.dialog.AnimatedCommercialSheetDialog`
+  - 输入框下方显示「当前生效（N 个）：…」；手填列表非空时**覆盖**快照识别的 `activityId`，为空时回退使用快照识别页面；两者都没有时才退回「按应用范围匹配」并需要勾选应用范围确认。
+  - 有快照识别页面时显示「快照识别页面：…」与「填入」按钮，可一键把手填列表初始化为该页面再追加；切换所属应用时清空手填列表。
+  - 规则保存/草稿元数据持久化 `activityIds` 列表；编排成原生规则时 `activityIds` 写为数组（GKD 兼容），重新编辑时回填输入框。
+- 快照学习悬浮窗（未点击快照前）：由圆形按钮改为长方形悬浮条，内部显示两行——「快照 · 点击抓取」和「当前页：<Activity 文本>」；Activity 文本取自引擎最近确认的当前页面（`RuleEngine.currentActivity`，每 300ms 刷新），识别不到显示「当前页：识别中…」。点击悬浮条照旧执行快照抓取（`capture()`），长按停止，按下拖动可移动悬浮条并保存位置。
+
+### 2.12 订阅源 10 秒超时并发与更新结果展示（R25–R28）
+
+- **每个来源 10 秒硬截止（R25）**：所有订阅相关 HTTP（主订阅下载、辅助源下载、版本探测）统一改为 OkHttp：`connectTimeout/readTimeout/writeTimeout/callTimeout = 10s`，不自动重试、跟随 http/https 重定向；`callTimeout` 覆盖 DNS、连接、TLS、响应头与完整 body 读取，超时/非 2xx/非法订阅直接记为该来源失败并跳过，不会再出现 12s/20s × 多个镜像顺序等待的长时间卡住。
+- **多源并发下载（R25）**：主订阅的「主链接 + 备用链接」、辅助源（以及版本探测的多个地址）同时发起请求，共用统一 10 秒截止；结果处理仍按候选顺序（主链接→备用/镜像）挑选第一个有效结果，主链接失败才使用备用/镜像并在消息里注明「主链接不可用，已改用备用源」。辅助源的注入式单测接口（5 参 `refreshAux`）保持串行回退语义不变，Android 生产入口 `refreshAux(context, config)` 使用并发模式。手动单源更新仍由 `updateSource` 串行（`_updating` + `subLock`）。
+- **悬浮窗 Activity 一直「识别中…」修复（R26）**：设备上 `GkdExecutionHost.READY_FOR_DEVICE = true` 时旧 `RuleEngine.onWindowStateChanged` 直接返回，`currentActivity` 永远为空。现在 `SkipService` 在无障碍 `TYPE_WINDOW_STATE_CHANGED` 分支把 `verifiedActivity(...)` 的结果写入 `displayPageActivity/displayPagePkg`，`RuleEngine.displayActivity()` 按「SkipService 最近事件确认值 → snapshotHint 缓存 → 旧 currentActivity」取值；矩形悬浮条 300ms 轮询随之刷新，切换应用/弹窗事件时能显示当前页面类名。
+- **快照点选顶部显示 Activity（R27）**：规则创建器的快照点选界面顶部新增一行 `Activity：<...>`；快照学习点击后冻结画面的点选遮罩在顶部绘制深色条并显示同一信息（超长中间省略）。
+- **修改订阅源页面显示上次更新结果（R28）**：主订阅行在手动更新后显示「上次更新成功/失败 · 时间」及具体消息（失败红色）；无更新记录时依次回退版本探测提示、保存提示与默认说明；辅助源行显示「上次更新成功/失败 · 时间 · 状态」，失败红色并保留错误信息（最多 3 行），结果跨重启保留。
+
+### 2.13 Activity 读取增强、选点顶部显示、10 秒超时与模糊字段选择（R29）
+
+- **订阅超时 10 秒**：`UpdateNetwork.RULE_TIMEOUT_MS = 10_000L`，OkHttp ruleClient 的 connect/read/write/callTimeout 同步改为 10 秒；所有超时提示按常量生成「10秒无响应，已跳过」；仍保持多源并发、截止后跳过。
+- **Activity 立即读取增强**：除无障碍事件 `TYPE_WINDOW_STATE_CHANGED` 的 className 外，新增窗口栈兜底——`SkipService.resolveWindowActivity(expectedPkg?)` 遍历 `AccessibilityService.windows` 中 `TYPE_APPLICATION` 窗口，按 focused → active → layer 排序，取 `AccessibilityWindowInfo.title` 中形如 Activity 类名（含 `.`、以 `Activity` 结尾、非 `android.*`）且窗口根节点包名一致（或等于期望包）的标题，忽略本应用与 systemui。事件分支在 `verifiedActivity` 为 null 时用它兜底并写入 `displayPageActivity`；`RuleEngine.displayActivity()` 缓存为空时直接调用窗口解析并回写；`markedActivity` 在 confirm/hint/gkdHost 后也加入窗口标题兜底，快照 `tree.activityId` 立即有值，不必反复切换 App。
+- **快照点选界面顶部 Activity**：`SavedLearningControls.SnapshotEditor`（标题「快照选点」）在 LazyColumn 顶部新增一行「Activity：<frame.tree.activityId 或 未识别>」；规则创建器的 `SnapshotPickViewer` 顶栏下方与 `DirectMarkOverlay` 定格遮罩顶部条继续保留。
+- **模糊文本按原身份字段生成**：`ElementSelectorBuilder.selectorFor` 对 `FUZZY_TEXT` 不再拼接原元素标识（原 desc 定位会生成 `[desc="第3天畅听"][visibleToUser=true][text*="畅听"]`，绝对约束仍在）。当原 selector 以 `[desc=` 开头、或原元素无 text 仅有 desc 时生成 `[visibleToUser=true][desc*="关键词"]`；其余生成 `[visibleToUser=true][text*="关键词"]`。只保留 visibleToUser 守卫与模糊包含条件，无需手动删原精确约束。规则快捷测试验证：desc 定位节点用 `text*=` 不匹配、用生成的 `desc*=` 匹配。
+
+### 2.14 宽高判断选择器与悬浮层 Activity 识别修复（R30）
+
+- **宽度判断（`MatchMode.WIDTH`）**：生成的 GKD 选择器为「语义标识（vid/id/text/desc/name）+ visibleToUser + `[width op value]`」；之前 `identity()` 追加的 `[width=W && height=H]`、`[depth=]`、`[index=]`、`[left=.. && top=..]` 固定几何块全部移除，**高度不再作为自动条件**，固定宽度也由宽度判断参数替代，避免 `width=W` 与 `width>value` 自相矛盾。
+- **高度判断（`MatchMode.HEIGHT`）**：生成的 GKD 选择器为「语义标识 + visibleToUser + `[width=W]`（快照固定宽度，`element.width>0` 时）+ `[height op value]`（动态高度参数）」；去掉固定 `height=H`、层级、index、位置等自动条件。界面在“高度/宽度判断”参数上方显示说明：高度判断「保留固定宽度 Wpx，高度按下方动态参数判断」，宽度判断「高度不再作为自动条件，仅按下方宽度参数判断」。
+- **悬浮层导致 Activity 识别失败修复**：根因是快照矩形悬浮条（本应用 `TYPE_ACCESSIBILITY_OVERLAY` 窗口）的出现/刷新会产生本应用包名的窗口事件，旧逻辑据此把 `displayPageActivity` 清空并把归属包改成 `com.sheepskip.app`，于是悬浮窗一直显示「识别中…」，关闭悬浮层后目标应用事件恢复才识别。现在：
+  - 窗口状态事件分支只更新非本应用、非 `com.android.systemui`、非输入法的包；解析为空时不再清空上一个有效页面，若新包有 `lastRealActivity` 则采用它；
+  - `resolveWindowActivity()` 对 focused/active 的 `TYPE_APPLICATION` 窗口，标题不是 Activity 时回退该窗口根包最近确认的 `lastRealActivity`（`lastRealActivity` 改为 `ConcurrentHashMap` 以跨线程安全读取）；
+  - `RuleEngine.displayActivity()` 优先实时调用 `resolveWindowActivity()` 并回写缓存，再退回 `displayPageActivity`、`snapshotHint`、旧 `currentActivity`。这样悬浮条存在时也能立即显示目标页面的 Activity，不再依赖关闭悬浮层或切换 App。
+
+### 2.15 核心跳过引擎悬浮层窗口过滤（R31）
+
+- 背景：核心跳过链路（`GkdExecutionHost`，设备上 `READY_FOR_DEVICE=true`）收到 `TYPE_WINDOW_STATE_CHANGED` 时调用 `input.windowState(windowId, pkg, activity, ...)`；悬浮层窗口（本应用快照悬浮条 `TYPE_ACCESSIBILITY_OVERLAY`，或其它应用的浮动/系统窗口）的窗口状态事件会改写当前跟踪窗口、触发 `invalidatePage()`，甚至把前台切换成悬浮层包名，导致规则查询/匹配中断，关闭悬浮层后目标应用事件恢复才重新工作。
+- 修复：
+  - `GkdExecutionHost.event` 对 `STATE_CHANGED` 事件先判断：`pkg == service.packageName`（本应用）或 `readWindows()` 中该 `event.windowId` 的窗口类型不是 `TYPE_APPLICATION` → 记录诊断 `own_window_state_ignored` / `overlay_window_state_ignored` 并直接返回，不进入 `input.windowState`、`observeWindowSignal` 或内容事件处理。
+  - `SkipService` 传给 `enqueueNativeEvent` 的 activity lambda 在类名不是已登记/页面类时，追加 `resolveWindowActivity(pkg)?.second` 兜底：目标应用的弹窗/悬浮层窗口事件仍携带真实前台 Activity（窗口标题或该包最近确认页面），`windowState` 收到同一 Activity 后不会把前台改成未知页面，规则按 `activityIds` 继续匹配。
+  - 与 R30 的显示层修复互补：显示用的 `displayPageActivity` 忽略本应用/系统 UI/输入法事件；核心引擎则在事件入口过滤非应用窗口事件，并用窗口栈兜底 Activity。
+
+### 2.16 快照瀑布流分页与 Activity 实时识别增强（R32–R33）
+
+- **快照瀑布流分页（R32）**：规则创建器快照选择器（`SnapshotPickerDialog`）与规则快捷测试多选器（`SnapshotMultiPickerDialog`）不再一次性解析所有快照。`LearningSnapshotStore.savedTimes()` 只看文件名时间戳；`SnapshotPager` 每页 6 张按需 `load()`，跳过损坏、录制与其他应用的快照。瀑布流使用 `LazyVerticalStaggeredGrid` 的 `gridState`：首屏 6 张，用户向下滚动接近底部时通过 `derivedStateOf` 触发自动加载下一页（每页追加 6 张），其余情况可点击底部「加载更多」按钮。
+- **最近任务返回/悬浮层 Activity 保持（R33）**：`TYPE_WINDOWS_CHANGED` 分支刷新显示缓存（返回应用时常只有该事件）；`resolveWindowActivity` 接受的窗口标题写回 `lastRealActivity`，`rememberDisplayActivity` 也只在 Activity/Fragment 级页面时写回；最近任务/悬浮层事件不再清空有效页面。
+- **底部 Dialog 页面类支持（R33）**：跨包页面类（如 `com.luna.common.arch.page.fragment.dialog.actionsheet.DesignLabMorePanelBottomSheetDialog`、`com.luna.biz.hybrid.dialog.AnimatedCommercialSheetDialog`）被识别为可显示的页面 Activity，同时进入核心引擎的事件 Activity 解析；保留旧保护——本包内的 `.dialog.` 噪声类（如微信 `com.tencent.mm.ui.widget.dialog.*`）不切换页面。`learningPageAllowed` 同步接受跨包 `...Dialog` 类。
+- **Shizuku / root / ADB 特权探测（R33）**：新增 `priv/TopActivityProbe`，通过 `Privilege.exec` 执行 `dumpsys window`（`mCurrentFocus`/`mFocusedApp`）与 `dumpsys activity activities`（`topResumedActivity`/`mResumedActivity`），解析出当前**聚焦窗口类名**（可区分 MainActivity 与底部弹窗类）和**顶层 Activity**。`SkipService` 在后台线程节流（约 500ms 请求一次，单次 1.5 秒超时）执行探测，结果缓存 `privilegedPage` 并写入显示缓存；`resolveWindowActivity()` 优先使用 1.5 秒内的特权结果，无障碍窗口栈读不到时退回 10 秒内的最近特权结果。无可用通道时短暂缓存不可用状态，不阻塞主线程。
+
+### 2.17 主引擎接入特权页面同步（R34）
+
+- 背景：R33 的 `TopActivityProbe` 结果此前只驱动悬浮窗/快照显示；核心跳过引擎 `GkdExecutionHost` 仍只依赖无障碍事件活动，最近任务返回、悬浮层、底部弹窗窗口事件缺类名时可能停留在旧 Activity 或缺少 `activityId`，带 `activityIds` 的规则因此不命中。
+- 实现：
+  - `SkipService.requestPrivilegedActivityProbe()` 在 Shizuku/root/ADB 探测得到当前页面（聚焦窗口类优先、否则 `topResumedActivity`）并写入 `privilegedPage`/显示缓存后，通过 `engine.post { engine.applyPrivilegedActivity(pkg, cls) }` 异步同步给主引擎。
+  - `RuleEngine.applyPrivilegedActivity` 过滤本应用/白名单包后调用 `GkdExecutionHost.confirmPrivilegedPage(pkg, activity)`。
+  - `GkdExecutionHost.confirmPrivilegedPage` 仅在未关闭、执行允许、未暂停（学习/支付暂停时不干预）、目录已就绪且设置版本未变时，调用 `GkdExecutionInput.externalActivity`；成功后记录诊断并 `confirmForeground()` 触发一次活动根确认，使 `ForegroundRuleSnapshot.topActivity` 立即更新、规则按最新 Activity 重新匹配。
+  - `GkdExecutionInput.externalActivity` 只接受与当前前台/挂起包一致的 `appId`（不因特权探测跨应用切换前台包），要求 `ForegroundWindowTracker.updateCurrentActivity` 更新已选当前窗口的 identity；通过 `observe(ForegroundSource.Accessibility, …)` 设置 pending，并刷新 `confirmationBoundary`，重复同一 Activity 不重复触发。
+  - `ForegroundWindowTracker.updateCurrentActivity` 只修改当前窗口的 `identities[id]`（`appId` 必须匹配），不新增窗口归属，不改变当前窗口选择。
+- 效果：当悬浮窗顶部 Activity/MT 管理器式特权探测显示 `com.luna...DesignLabMorePanelBottomSheetDialog` 等页面时，主引擎当前前台页面的 `activityId` 会随之修正；关闭弹窗回到 MainActivity 或从最近任务返回后也能快速恢复，规则过滤（`AppRule.matchActivity`）使用同一结果。
+
+### 2.18 主引擎特权同步修正：真实顶层 Activity 与聚焦窗口分离（R35）
+
+- **问题**：R34 把特权探测的“聚焦窗口类”（底部弹窗/悬浮层的 Dialog 类，如 `DesignLabMorePanelBottomSheetDialog`）直接同步给主引擎 `topActivity`，导致大量以 `activityIds = [MainActivity]` 限定的订阅规则在弹窗/悬浮层出现时失配，表现为主引擎“又不识别悬浮层”。另外，探测线程使用请求开始时的 `now >= displayPageAt` 判断，探测期间任何同包普通事件刷新显示缓存都会把更准确的探测结果丢弃。
+- **修正**：
+  - 显示层继续使用 `privilegedPage = focusedClass ?: resumedClass`（MT 管理器式识别底部弹窗/Dialog 类，悬浮窗与快照点选顶部显示它）；
+  - 主引擎单独缓存 `privilegedResumed = topResumedActivity`（没有时仅接受 Activity/Fragment 结尾的 focused 类，不接受 Dialog 类），`applyPrivilegedActivity(pkg, resumedActivity)` 只同步真实顶层 Activity；`enqueueNativeEvent` 的 activity lambda 在类名不是页面时优先返回 `freshPrivilegedResumed(pkg)`，再退回 `displayEventPage`/`resolveWindowActivity`；
+  - 探测结果只在“探测期间已切到其他应用”（`displayPageAt > now && displayPagePkg != null && displayPagePkg != top.pkg`）时丢弃；同包事件刷新不再丢弃探测结果。
+- **效果**：悬浮层/Dialog 出现时，悬浮窗显示聚焦窗口类；主引擎 `ForegroundRuleSnapshot.topActivity` 仍是真实顶层 `MainActivity`，限定 MainActivity 的订阅规则与自定义规则继续匹配；弹窗关闭或从最近任务返回时两者都能快速恢复。
+
+### 2.19 撤回主引擎特权同步，恢复 R33 成功版本（R36）
+
+- 16:54 构建（R33）在真机上可高速识别悬浮层（`DesignLabMorePanelBottomSheetDialog` 等聚焦窗口类）。17:00 的 R34 与 17:09 的 R35 为了“让主引擎也使用特权探测”所加的同步路径反而导致悬浮层识别失效（R34 把聚焦 Dialog 类送入主引擎、R35 又把主引擎改成只取 topResumedActivity 并改写了事件 lambda 优先级），用户确认只有 R33 版本成功。
+- 现已完整撤回 R34/R35：
+  - 删除 `RuleEngine.applyPrivilegedActivity`、`GkdExecutionHost.confirmPrivilegedPage`、`GkdExecutionInput.externalActivity`、`ForegroundWindowTracker.updateCurrentActivity`、`SkipService.privilegedResumed/privilegedResumedAt` 与 `freshPrivilegedResumed`，以及对应 `GkdExecutionInputTest` 用例；
+  - `SkipService.requestPrivilegedActivityProbe()` 恢复 R33 逻辑：`if (!cls.isNullOrBlank() && now >= displayPageAt)` 时缓存 `privilegedPage` 并 `rememberDisplayActivity`，不再调用 `engine.post` 向主引擎推送；
+  - `enqueueNativeEvent` 的 activity lambda 恢复 R33 顺序：`direct ?: (displayEventPage(pkg, cls, isDeclaredActivity) ?: resolveWindowActivity(pkg)?.second)`，悬浮层 Dialog 类重新进入显示与主引擎事件 Activity；
+  - 保留 R33 已验证有效的功能：TopActivityProbe（Shizuku/root/ADB dumpsys 解析）、`privilegedPage` 优先解析、`displayEventPage`/`acceptableTitle` 接受跨包 Dialog 类、WINDOWS_CHANGED 刷新、lastRealActivity 写回、悬浮窗/快照点选顶部 Activity 显示、瀑布流分页等。
+- 验证：撤回后 `GkdExecutionInputTest` 49/49、`GkdNativePrimaryTest` 71/71、`TopActivityProbeTest` 2/2、`SettingsLayoutTest` 61/61、`RuntimeCompatibilityTest` 27/27 通过；全量 1512 项，仅既有 JDK 25 `UpdateNetworkTest` 环境用例失败。APK 41.89 MB（17:15:42）。
+- 注意：手工撤回时曾误将 6 个 Kotlin 文件写成 CRLF，导致 3 个源码文本断言单测失败；已恢复 LF，全量测试恢复仅剩既有失败。
+
+### 2.20 特权探测接受条件修正（R37）
+
+- R36 恢复到 R33 路径后，悬浮层仍偶发显示为旧页面/识别中。原因：探测线程用请求开始时的 `now` 与 `displayPageAt` 比较（`now >= displayPageAt`），探测期间任何同包事件、系统 UI/桌面窗口变化刷新显示缓存都会把更准确的聚焦窗口类（如 `DesignLabMorePanelBottomSheetDialog`）丢弃。
+- 改为 `switchedAway = displayPageAt > now && displayPagePkg != null && displayPagePkg != top.pkg && displayPagePkg != packageName && displayPagePkg != "com.android.systemui" && displayPagePkg != homePackageName`：只有探测期间确实切到另一个真实应用才丢弃旧包结果；其余情况一律接受特权探测结果并写入 `privilegedPage` 与显示缓存。新增 `homePackageName`（懒加载桌面包名）。
+- 保留 R33 其他行为（显示与主引擎事件 lambda 均使用 `displayEventPage → resolveWindowActivity`，不再有 R34/R35 的主引擎强制同步）。
+- 本地 git：新建分支 `local/custom-modifications` 并提交当前完整修改（R1–R37），后续每轮修改单独提交，便于本地秒级回退。
+
+### 2.2 默认名称与草稿（R2）
+
+- 新建规则页自动填名称「自定义规则N」：N 取最小未占用正整数，跨本机规则 `note` 与草稿名称去重（`CustomRuleSpecs.defaultRuleName` / `Store.nextCustomRuleName`）。
+- **保存规则**不再因内容不完整而拦截：
+  - 完整（校验全部通过 + 范围匹配已确认/不需要确认 + 编译成功）→ 编译为原生 GKD 规则写入 `gkd_local.json` 并启用（原有规则编辑时保留原开关状态，仅分类变化且原先开启时重新确认开启）。
+  - 不完整或编译失败 → 原有原生规则（若是在编辑完整规则）先被移除，规格写入独立草稿文件 `custom_rule_drafts.json`；草稿**不进入 `gkd_local.json`**，因此引擎不会加载，无法启动。
+- 自定义名单展示草稿：「未指定应用」分组（未选应用时）、「草稿 · 内容不完整，不能启动」、首条未完成原因、创建时间；无启用开关；支持编辑、删除；补全后保存转为原生规则并启用。
+
+### 2.3 快照后处理调整（R4 / R5 / R6）
+
+- 开启快照学习成功：不再弹「目标页面或弹窗出现时点「快照」，长按退出」；失败原因与无障碍门禁提示保留。
+- 快照学习（学习模式，`recordingBatch == 0L`）保存成功后：
+  - 停止学习（overlay 收起）；
+  - Toast「快照已保存」（若截图失败附加 `LearningSnapshotStore.notice` 原因）；
+  - 将 `MainActivity` 拉回前台（`NEW_TASK | SINGLE_TOP`，**不带** `open_learning_snapshot` extra）→ 回到之前的页面（通常为快照学习页），不进入快照点选界面；
+  - 拉起失败时 Toast「快照已保存，请回羊跳跳查看」。
+  - 连续录制 / AI 标记草稿等其它分支保持不变。
+- 抓完快照切回应用后，仅对**本次抓到的快照**做一次性呼吸泛光：
+  - `DirectMarkOverlay` 在保存成功分支写入 `LearningSnapshotStore.pendingHighlight = frame.savedAt`，并在拉起 `MainActivity` 的 Intent 中附带 `highlight_snapshot`（进程重建时由 `onCreate/onNewIntent` 读回）。
+  - 快照列表仅在 `pendingHighlight != null`、宿主处于 RESUMED、且列表中出现该 `savedAt` 时开始动画：3 个 500ms 呼吸周期（共 3 秒），对应该条卡片显示「最新」小徽标并做**多层低透明度柔光叠加的泛光**（边缘向内衰减 + 轻微整体提亮 + 最大 1.015 倍缩放），不使用实心边框；结束后清除信号。
+  - 其它返回前台、从桌面再次进入、列表刷新等均不再触发闪烁。
+
+### 2.4 签名校验改动（R7）
+
+- 移除 `SkipService.onServiceConnected` 中的官方证书闸门（原逻辑：`SignatureCheck.isOfficial` 不通过则 `signatureRejected = true`、写错误日志、Toast「此安装包不是官方发布，跳过功能已停用」、直接 return 不启动引擎）。
+- 移除 `signatureRejected` 字段、诊断 `entryGate` 的 `signature_rejected` 分支、事件入口的 `if (signatureRejected) return`。
+- 结果：任何签名（含自签名/重打包）构建都正常启用无障碍跳过功能。
+- `SignatureCheck` 对象保留（`UpdateChecker` 仍用于校验下载的更新 APK）。
+
+### 2.5 保存提示与命中 Toast（R8 / R9）
+
+- **保存提示（R8）**：`RuleCreatorPage` 保存完整规则成功（新建或编辑）后不再弹出「规则已生效，类别也自动同步开启，现在去试试效果吧！」；仅当保存为草稿（`outcome.active == false`）时 Toast「已保存为草稿；内容完善后才能启用」。其它旧流程（旧多步录制、快照点选保存等）的提示保持不变。
+- **命中 Toast（R9）**：
+  - 「规则描述」区块新增「命中时 Toast 提示」开关（副标题「规则命中时弹出 Toast，显示当前规则名称」），默认关闭，存入 `CustomRuleSpec.toastOnMatch`；草稿/编辑往返保留。
+  - 编译时仅在开启时写入 `_sheepskip.toastOnMatch = true`；`GkdRuleDocument.load` 解析为 `Rule.toastOnMatch`（`withMetadata` 也回写）。
+  - 执行成功回调（`result.result && result.action != "none"`）里判断 `rule.toastOnMatch`：`Toast.makeText(..., rule.note.ifBlank { rule.groupName }.ifBlank { "自定义规则" }, Toast.LENGTH_SHORT).show()`；无障碍模式 `RuleEngine` 与自动化模式 `AutomationRuntime` 两处 `completed` 回调均接入；动作包括元素点击、坐标点击、返回按键。
+
+### 2.6 规则快捷测试（R11）
+
+- **入口**：规则创建/编辑页最底部（保存按钮下方）新增按钮「规则快捷测试」，附说明「勾选多个快照，用当前规则只校验元素识别，不执行最终操作」。无元素规则时点击提示「请先添加元素规则后再测试」。
+- **选择快照**：打开「规则快捷测试 · 选择快照」瀑布流弹窗（2 列缩略图，复用快照选择器与勾选圆圈标记）：
+  - 当前草稿已选匹配窗口/应用（`spec.pkg` 非空）时只列出该应用快照；未选应用时列出全部应用快照（卡片显示包名）。
+  - 可多选/取消，显示「已选 N 张」、支持「清空」；底部「取消」「开始测试（N）」，未选时禁用。
+- **测试执行**：点击「开始测试」后在后台线程逐张快照求值当前草稿（含未保存修改），不写入规则、不弹命中 Toast、不执行任何点击/触摸/返回动作，也不要求最终操作已配置。
+- **结果弹窗**：标题「规则快捷测试结果」，显示规则名与说明「仅使用当前规则的元素条件匹配快照节点，不执行最终操作」；汇总「共 N 张快照 · 全部满足 X 张 · 未全部满足 N-X 张」；每张快照卡片：
+  - 时间、包名与 Activity 末段、整体「全部满足 / 未全部满足」；
+  - 若快照节点不完整提示「快照节点不完整，「不存在」类判断仅供参考」；
+  - 逐条元素规则：✓/✗ + 规则名称 + 匹配方式 + 明细（存在/范围/宽高：「命中 N 个节点」或「未命中该元素」；不存在：满足显示「未出现该元素（满足不存在）」，不满足显示「该元素存在（不满足不存在）」；参数缺失/选择器无法编译显示具体错误）。
+- **判定语义**：与运行时相同的元素条件选择器（`ElementSelectorBuilder.selectorFor`，不存在类仅用元素标识选择器）经 `SelectorCache.compile` 后，对快照节点树全部节点逐一 `match` 去重收集命中节点 id；`EXISTS / RANGE / HEIGHT / WIDTH` 命中 ≥1 即通过，`NOT_EXISTS` 命中 0 即通过；快照 `adapter.incomplete` 标记不完整。全部元素规则通过时该快照显示「全部满足」（AND）。
+
+### 2.7 保存后停留页面（R12）
+
+- 规则创建/编辑页点击「保存规则」或「保存修改」成功后**停留在当前页面**，不再自动跳回自定义名单；只有点击左上角返回（或系统返回）才退出页面。
+- 保存后的页面身份转换（保证再次保存是“更新”而不是重复新建）：
+  | 保存前 | 保存结果 | 保存后页面身份 |
+  |---|---|---|
+  | 新建规则 | 完整生效 | 切换为编辑刚生成的规则（标题变「编辑自定义规则」、按钮变「保存修改」），后续保存更新同一条规则 |
+  | 新建规则 | 草稿 | 切换为编辑该草稿，后续保存更新同一条草稿 |
+  | 编辑草稿 | 完整生效 | 草稿被删除并生成原生规则，切换为编辑该新规则 |
+  | 编辑完整规则 | 修改后仍完整 | 保持编辑该规则（`id` 不变），无重复 |
+  | 编辑完整规则 | 改为不完整 | 原规则被移除并存为草稿，切换为编辑该草稿 |
+- 返回行为：保存后规格与已保存规格一致时直接退出；若保存后又做了未保存修改，返回仍弹「放弃未保存的修改？」确认框。
+- 保存提示不变：完整规则保存静默（无「规则已生效」Toast），草稿保存提示「已保存为草稿；内容完善后才能启用」。
+
+---
+
+## 3. 技术方案
+
+### 3.1 v2 数据模型（`customrule/CustomRuleSpec.kt`）
+
+`@Serializable data class CustomRuleSpec`（第 9 行）：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `schemaVersion` | Int = 2 | 版本号 |
+| `pkg` / `appName` | String | 目标应用（来自匹配窗口快照） |
+| `name` / `remark` | String | 名称 / 备注 |
+| `toastOnMatch` | Boolean = false | 命中时 Toast 提示当前规则名称（默认关闭） |
+| `scopeConfirmed` | Boolean = false | 未识别 Activity 时已确认按应用范围匹配（持久化，重新进入仍勾选） |
+| `skipType` | String | 沿用 `SkipType.key` |
+| `resetMatch` | String = "activity" | 次数重置 |
+| `matchWindow` | `SnapshotRef?` | 选中的匹配窗口快照：`savedAt/windowId/pkg/activityId/width/height` |
+| `elements` | `List<ElementRule>` | 元素规则列表（AND） |
+| `action` | `FinalAction` | `type: ActionType?`（CLICK/CLICK_NODE/CLICK_CENTER/LONG_CLICK/LONG_CLICK_NODE/LONG_CLICK_CENTER/SWIPE/BACK + 兼容 LEGACY_CLICK）、`targetElement: NodeIdentity?`、`point: NormPoint?`、`swipeStart: NormPoint?`、`swipeEnd: NormPoint?` |
+| `config` | `ActionConfig` | `delayMs/maxCount/cooldownMs/matchTimeMs/matchDelayMs`（可空）+ `tapRoute: TapRoute` + `tapMillis: Long=120` + `swipeDirection: String="left"` + `swipeDurationMs: Long=300` |
+
+- `ElementRule(id, name, element: NodeIdentity, mode: MatchMode, region: RegionRect?, compare: CompareOp?, value: Int?, selectorOverride: String? = null)`；`selectorOverride` 非 null 表示用户手动编辑的完整匹配条件（GKD 选择器），覆盖自动生成结果，此时不再要求 RANGE/HEIGHT/WIDTH 的自动参数。
+- `NodeIdentity(snapshotSavedAt, windowId, nodeId, selector, bounds, className, text, viewId, desc)` —— `selector` 在选取时固化，运行时不依赖快照文件。
+- `RegionRect(x1,y1,x2,y2,width,height)` 像素值（来自拖拽快照层）；`NormPoint(fx,fy)` 归一化比例。
+- 校验 `CustomRuleSpecs.validate(spec)` 返回问题列表（用于草稿提示与“是否完整”判定）；默认命名 `CustomRuleSpecs.defaultRuleName(names)`。
+
+### 3.2 选择器生成（`customrule/ElementSelectorBuilder.kt`）
+
+- 优先级：包内 `vid`（由 `pkg:id/xxx` 或节点 `vid` 提取，去除纯数字/`0_resource_name` 等不稳定值）> 完整 `id` > `text` 精确 > `desc` > 类名 `name`。
+- 转义：`\` 与 `"`；属性块格式 `[vid="..."]`。
+- 若快照节点 `visibleToUser == "true"`，追加 `[visibleToUser=true]`；不可见容器不带可见性约束，仍可按存在性定位。
+- 约束后缀（`selectorFor`）：
+  - `RANGE` → `[left>=x1 && top>=y1 && right<=x2 && bottom<=y2]`
+  - `HEIGHT` → `[height>v]` / `[height<v]` / `[height=v]`
+  - `WIDTH` → `[width>v]` / `[width<v]` / `[width=v]`
+  - `EXISTS` / `NOT_EXISTS` → 无后缀
+- 多个属性块作用于同一节点（GKD 语义）。
+- 去重/增强（R16）：`identity(node, pkg, tree)` 在以下情况追加参考约束——仅类名回退（如 `[name="android.widget.ImageView"]`，无论是否唯一）或同基础标识在 `tree` 中出现多次：`[width=W && height=H]`（框体尺寸）+ `[depth=D]`（目标层级，depth attr 或按 pid 链计算）；若在树中仍不唯一追加 `[index=I]`；仍不唯一追加 `[left=L && top=T]`。有稳定的 vid/id/唯一 text/desc 且不重复时不追加。`identityOf(..., tree)` 保存固化选择器；`RuleCreatorSnapshot` 传入 `layer.tree.nodes`。
+- `effectiveSelector(rule)`：`selectorOverride != null` → 返回其 trim 文本；否则 `NOT_EXISTS` 用 `rule.element.selector`，其余用 `selectorFor(rule)`。编译器、校验、快捷测试统一使用该函数。
+
+### 3.3 编译映射（`customrule/CustomRuleCompiler.kt`，`compile(spec, ruleId, createdAt, groupKey)`）
+
+输入规格先过 `CustomRuleSpecs.validate`；产出**单规则的本机原生订阅文档**（`id = GkdRuleDocument.LOCAL_ID = -2`），再交由 `GkdRuleDocument.load` 自检。
+
+| v2 规格 | 原生 GKD 规则字段 |
+|---|---|
+| 元素规则 `EXISTS` / `RANGE` / `HEIGHT` / `WIDTH` | `effectiveSelector(rule)` 加入 `matches` 条件段（目标之前） |
+| 元素规则 `NOT_EXISTS` | `effectiveSelector(rule)`（默认元素标识，手动条件则用覆盖文本）加入 `excludeAllMatches` |
+| 最终操作 `CLICK` 点击（@SerialName COORDINATE_CLICK） | `matches` 末位 = 根锚点 `[parent=null]`；`action = "clickCenter"`；`position = {left:"width * <fx 5位小数>", top:"height * <fy>"}`（快照点选的自定义位置按窗口比例换算） |
+| 最终操作 `CLICK_NODE` 节点点击 | `matches` 末位 = `targetElement.selector`；`action = "clickNode"` |
+| 最终操作 `CLICK_CENTER` 中心点点击（@SerialName CENTER_CLICK） | `matches` 末位 = `targetElement.selector`；`action = "clickCenter"`；**不写 `position`** → 原生按匹配节点矩形中心计算触摸坐标，走 `ClickCenter`（按 `learnedTap` 的 route/millis） |
+| 最终操作 `LONG_CLICK` 长按（自定义坐标） | `matches` 末位 = 根锚点 `[parent=null]`；`action = "longClickCenter"`；`position = {left:"width * <fx>", top:"height * <fy>"}`（触摸长按 500ms） |
+| 最终操作 `LONG_CLICK_NODE` 节点长按 | `matches` 末位 = `targetElement.selector`；`action = "longClickNode"` |
+| 最终操作 `LONG_CLICK_CENTER` 中心点长按 | `matches` 末位 = `targetElement.selector`；`action = "longClickCenter"`；不写 `position`（触摸目标中心长按 500ms） |
+| 最终操作 `SWIPE` 滑动（拖线两点） | `matches` 末位 = 根锚点 `[parent=null]`；`action = "swipe"`；`swipeArg = {start:{x:"screenWidth * <start.fx>", y:"screenHeight * <start.fy>"}, end:{x:"screenWidth * <end.fx>", y:"screenHeight * <end.fy>"}, duration: config.swipeDurationMs}`；`config.swipeDirection` 记录由两点算出的方向 |
+| 最终操作 `BACK` 返回 | `matches` 末位 = `[parent=null]`；`action = "back"` |
+| 最终操作 `LEGACY_CLICK` 元素点击（旧）（@SerialName ELEMENT_CLICK） | `matches` 末位 = `targetElement.selector`；`action = "click"`（可点节点 ACTION_CLICK，否则触摸中心） |
+| 匹配窗口 | `activityIds = [activityId]`（为空则省略） |
+| `config` | `actionDelay / actionMaximum / actionCd / matchTime / matchDelay`（为空则省略）；`resetMatch` |
+| 触摸方式 | `_sheepskip.learnedTap = {route, millis}`（仅 `CLICK` / `CLICK_CENTER` / `LEGACY_CLICK` 写入；长按、滑动、返回不写） |
+| 名称 / 备注 | `_sheepskip.note = name.trim()`、`_sheepskip.remark` |
+| 编辑态真源 | `_sheepskip.builder = <CustomRuleSpec JSON>` |
+| 身份/来源 | `_sheepskip.id = ruleId`、`source = "USER"`、`category` 由 `skipType` 映射（SPLASH→SPLASH；LOCAL_AD/SEGMENT_AD/FEATURE/OTHER→INAPP；其余→POPUP）、`type = skipType`、`appName`、`createdAt` |
+| 分组 | 每个规则独立分组，`groupName = "自定义构建-<ruleId 末段>"`（仅用稳定时间戳，改名不换分组），`key = 0`，`rule.key = 0` |
+| 命中提示 | `_sheepskip.toastOnMatch = true`（仅开启时写入；默认不写，加载回落 false） |
+| 默认 | `fastQuery = false`；动作冷却缺省由原生加载器回落 1000ms |
+
+**为什么这样映射**：
+- `GkdNativeLoader` 以 `matches.last()` 为目标节点，前面为 AND 条件选择器；`excludeAllMatches` 任一命中即否决整条规则 → 对应“不存在”。
+- `PropertySelector.isMatchRoot` 识别 `[parent=null]` 为根节点选择器；根节点矩形=窗口区域，`ClickCenter` 的 `position` 表达式按匹配节点矩形求值（`ActionPerformer.calculateActionPosition`）→ 比例坐标点击与纯“不存在+返回”触发锚点。
+- 触摸路由：`GkdExecutionHost` 已把 `model.learnedTap` 注入 `TapContext`，`ClickCenter` 读取 route/millis（自动→特权输入优先，否则无障碍手势；GESTURE 仅手势；PRIVILEGED 失败不补点）。
+
+### 3.4 存储与事务（`data/Store.kt`，`engine/GkdRuleDocument.kt`，`customrule/CustomRuleDraftStore.kt`）
+
+**存储位置**：`dir = context.filesDir/sheepskip`（`Store.kt:184`）
+
+| 文件 | 内容 | 是否可被引擎执行 |
+|---|---|---|
+| `gkd_local.json` | 完整原生规则（含 v2 编译后的规则及 `_sheepskip.builder`） | 是（经 `RuleRepository` → `GkdExecutionCatalog`） |
+| `custom_rule_drafts.json` | 草稿数组 `CustomRuleDraft(id, createdAt, updatedAt, spec)` | 否（独立文件，不进入规则文档） |
+
+**Store 新方法**（`Store.kt:591-699`）：
+- `customRuleDrafts()` / `deleteCustomRuleDraft(id)`（委托 `CustomRuleDraftStore`，写入后递增 `CustomRuleDraftStore.revision` 供列表刷新）。
+- `nextCustomRuleName()`：汇总本机 `USER/LEARNED` 规则 `note` 与草稿 `spec.name`，调用 `CustomRuleSpecs.defaultRuleName`。
+- `saveCustomRuleV2(spec, editingRule: Rule? = null, editingDraftId: String? = null): CustomRuleSaveOutcome`（范围确认已持久化在 `spec.scopeConfirmed`，由 `CustomRuleSpecs.validate` 统一校验）：
+  1. `CustomRuleSpecs.validate(spec)`；范围匹配确认（`activityId` 为空且 `matchTime<=0` 且未勾选确认 → 记问题）；编辑时禁止更换 `pkg`。
+  2. 无问题 → `runCatching`：加 `localRulesLock`，读取 `gkd_local.json`；确定 `ruleId/createdAt/groupKey`（编辑原规则沿用原 `id/groupKey/creationTime`；草稿完成则 `user:<pkg>:<createdAt>`，冲突则时间戳递增，`groupKey` 取时间戳低位避开已占用）；`CustomRuleCompiler.compile`；`GkdRuleDocument.load(...).models.single()`；`rule.compile(); require(rule.valid)`；`GkdRuleDocument.replace` 写回并 `writeLocalRuleDocument`；新规则 `settings.enableConfirmedRule(rule, siblings)`，编辑规则仅在原来开启且 `skipType` 变化时重新确认；成功后删除对应草稿（若 `editingDraftId` 非空）→ 返回 `active=true`。
+  3. 不完整/编译异常 → 若 `editingRule` 存在：`GkdRuleDocument.currentCustom` 校验一致性后从 `gkd_local.json` `replace` 移除该规则并原子写回（确保旧完整规则立即停止执行）；随后写草稿（`editingDraftId` 复用或新建 `draft:<UUID>`，保留原 `createdAt`；名称为空时用 `nextCustomRuleName()`），返回 `active=false` 与问题列表。
+  4. 原生规则写入/移除后：`repo.reloadLocal()`、`publishLocalRules()`（更新 `AppState.userRules/learnedRules`），UI 侧再调用 `AutomationRuntime.reloadCurrentRules()`。
+- 旧 `updateCustomRuleV2` 已合并入 `saveCustomRuleV2(editingRule=...)`。
+
+**GkdRuleDocument 改动**（`GkdRuleDocument.kt`）：
+- 第 66 行：`learnedTap` 不再只对 `RuleSource.LEARNED` 解析——任何带 `_sheepskip.learnedTap` 元数据的规则都会解析（`LEARNED` 无元数据时仍回落默认 `LearnedTap()`），使 USER 构建规则触摸配置生效。
+- 新增 `customBuilder(rule): CustomRuleSpec?`（第 416 行）：从 `nativeRuleJson` 的 `_sheepskip.builder` 解析并缓存规格；旧自定义规则返回 null。
+- `changeCustom`（第 433 行起）：`edit != null && customBuilder(current) != null` 时抛出「该规则由规则创建器创建，请使用规则创建器编辑」；`edit == null`（删除）仍放行，保证旧删除通道可用。
+- `withMetadata` 保留 raw `_sheepskip` 中未知键（`builder`/`remark` 等），因此 `GkdRuleDocument.replace` 往返后编辑规格与备注不丢（`load` → `fromModels` → `withMetadata` 合并）。
+- 命中提示：`load` 中 `toastOnMatch = meta?.get("toastOnMatch")?.jsonPrimitive?.booleanOrNull == true`（第 70 行）；`withMetadata` 在 `model.toastOnMatch` 为真时回写 `toastOnMatch: true`（第 264 行）。`Rule` 数据类末尾新增 `val toastOnMatch: Boolean = false`（`RuleModels.kt:510`）；`RuleCache` 未改格式，主订阅缓存规则该字段默认 false，仅本机原生文档规则携带该标记。
+
+### 3.5 界面架构
+
+| 文件 | 职责 |
+|---|---|
+| `ui/pages/RuleCreatorPage.kt`（828 行） | 入口页与状态容器：`RuleCreatorPage`（新建 / 编辑规则 / 编辑草稿分流，`editPkg/editRuleId/editDraftId`；`draftRevision` 驱动草稿重载）；`RuleCreatorContent`（草稿状态 `rememberSaveable(stateSaver=specSaver)`、picker/viewer 状态、选择回调 `onSnapshotPicked/onViewerConfirm`、模式切换 `changeMode`、范围查看 `openRangeViewer`、保存 `save()`；保存后不退出，`onPersisted` 同步编辑身份并回填规范化 `spec`）；`DescriptionSection`（含匹配窗口、命中提示开关）、`FinalActionSection`（原版 8 动作 + 滑动方向/时长 + 触摸配置）；未保存返回确认弹窗；底部保存栏（提示不完整原因但允许保存）；保存生效不再弹 Toast、仅草稿提示；`SnapshotPickerPurpose`、`ViewerRequest` 等内部状态类型 |
+| `ui/pages/RuleCreatorElements.kt`（203 行） | `ElementRuleCard`：名称编辑、匹配方式下拉（`DropdownMenu`）、范围只读展示 + 重新选择、高度/宽度比较下拉 + 数值输入、可编辑匹配条件文本框（`selectorOverride` + 恢复自动）、删除；`creatorFieldColors()` |
+| `ui/pages/RuleCreatorSnapshot.kt`（550 行） | `SnapshotPickerDialog`（快照瀑布流弹窗，2 列 StaggeredGrid）；`SnapshotThumbCard`（截图缩略图 / 节点布局兜底）；`SnapshotPickViewer`（全屏选点：ELEMENT/RANGE/POINT 三态，Canvas 绘制截图+节点框/拖拽框/十字，pointerInput 映射回快照像素，层级切换，`重新选择`/`确定`）；`BuilderPillButton` |
+| `customrule/SnapshotHitPicker.kt`（48 行） | 纯逻辑命中集合：`hitsAt`（可见、非 editable、宽高>0、包含点）；`fineToCoarse`（面积升序，同面积深度降序、id 降序）；`orderedHits`；`orderedAncestors`（已有目标回显时祖先链按同一排序） |
+| `MainActivity.kt` | 新增 `showRuleCreator`、`ruleCreatorEditPkg`、`ruleCreatorEditId`、`ruleCreatorEditDraftId` 状态；`extraPage = 14` 分支渲染 `RuleCreatorPage`；`mainPage` 判定排除、BackHandler 复位；`CustomRulesPage` 接入 `onEditBuilder/onEditDraft`；RulesPage 学习页接入 `onCreateCustomRule`；`RuleCreatorPage` 传入 `onPersisted` 同步编辑身份（不关闭页面，退出只走 `onBack`） |
+| `RulesPage.kt` | 自定义规则子页：快照学习卡片下方新增 `AddActionButton("创建自定义规则", onCreateCustomRule)`；`RulesPage` 新增 `onCreateCustomRule: () -> Unit = {}` 参数；快照学习开启失败路径由 `.fold(...)` 改为 `.onFailure { ... }`（移除成功 Toast） |
+| `CustomRulesPage.kt` | 收集 `CustomRuleDraftStore.revision` 并异步加载草稿；合并草稿与原生规则到同一包分组（空 pkg 有草稿时显示「未指定应用」）；包行统计含草稿；草稿行展示「草稿 · 内容不完整，不能启动」+ 首条问题 + 编辑/删除（无开关）；新增 `onEditDraft` 回调；删除草稿确认弹窗；编辑按钮：`GkdRuleDocument.customBuilder(rule) != null` → `onEditBuilder(rule)`，否则旧流程 |
+| `SavedLearningControls.kt` | 见 3.6 |
+
+**入口数据流**：`RulesPage`「创建自定义规则」→ `MainActivity` `showRuleCreator=true`（extra=14）→ `RuleCreatorPage`（新建 `initial = CustomRuleSpecs.newDraft().copy(name = store.nextCustomRuleName())`）→ 保存 → `Store.saveCustomRuleV2` → 草稿提示（生效静默）→ `onPersisted` 同步编辑身份、留在页面 → 左上角/系统返回调用 `onBack` 退出页面。
+
+### 3.6 快照流程与高亮实现
+
+- **`ai/DirectMarkOverlay.kt`**：`capture()` 成功回调中，`if (learningMode && recordingBatch == 0L)` 分支：
+  - `stop("快照已保存")`；构造 `message = "快照已保存；$notice"` 或 `"快照已保存"`，`Toast.makeText(service, message, LENGTH_LONG).show()`；
+  - `LearningSnapshotStore.pendingHighlight.value = frame.savedAt`；`service.startActivity(Intent(service, MainActivity::class.java).putExtra("highlight_snapshot", frame.savedAt).addFlags(NEW_TASK or SINGLE_TOP))`；失败分支清空 `pendingHighlight` 并 `hint("快照已保存，请回羊跳跳查看")`；
+  - `return@captureMarkedFrame`。不传 `open_learning_snapshot`。`MainActivity.readDirectMarkDestination` 对该 extra 的处理仍保留（当前无发送方），手动打开快照入口仍使用 `snapshotAt`。
+- **`engine/LearningSnapshotStore.kt`**：companion 新增 `val pendingHighlight = MutableStateFlow<Long?>(null)` —— 抓完快照的一次性点亮信号（与 `revision/notice/openSnapshot` 并列）。
+- **`MainActivity.kt`（Intent 读回）**：`readDirectMarkDestination` 读取 `highlight_snapshot` long extra → 写入 `LearningSnapshotStore.pendingHighlight` 并移除 extra；`onCreate` 与 `onNewIntent` 都调用该方法（进程被杀后重建也能收到信号）。
+- **`ui/pages/SavedLearningControls.kt`**：
+  - `LearningCard` 新增参数 `highlight: Float = 0f, latest: Boolean = false`：外层 `Box` 通过 `Modifier.graphicsLayer { scale = 1 + 0.015f * highlight }` 轻微缩放；内部保持 `LSCard(padding = 0.dp)` 原结构（布局单测依赖该字面量）；当 `latest` 时在标题行加 `TinyBadge("最新", color = accentText.copy(alpha=.18f), textColor = accentText)`。
+  - 泛光（非实心边框）：`if (latest && highlight > 0.01f)` 时叠加一层 `Canvas(Modifier.matchParentSize())`：先画整体低透明度提亮 `drawRoundRect(alpha = 0.045f * glow)`，再按 5 层由宽到窄的低透明度圆角描边叠加（宽 12/9/6/3.5/1.5dp，alpha 0.055/0.085/0.12/0.16/0.18，全部乘 `glow`），形成边缘向内衰减的柔光泛光；不再使用 `border`。
+  - `SavedLearningControls`：`val pendingHighlight by LearningSnapshotStore.pendingHighlight.collectAsState()`；用 `LifecycleEventObserver` 维护 `resumed = lifecycle.currentState.isAtLeast(RESUMED)`（不使用 `repeatOnLifecycle` 反复触发）。
+  - `frames = rows.orEmpty()`；`highlightReady = pendingHighlight != null && frames.any { it.savedAt == pendingHighlight }`；
+  - `LaunchedEffect(pendingHighlight, highlightReady, resumed)`：仅当 `pendingHighlight != null && resumed && highlightReady` 时 `highlightAt = target`，`Animatable(0f)` 执行 `repeat(3) { animateTo(1f, tween(500ms, FastOutSlowInEasing)); animateTo(0f, tween(500ms)) }`（合计 3s）；`finally { highlightAt = null; if (pendingHighlight.value == target) pendingHighlight.value = null }`，因此只在「抓完快照回到应用」时闪烁一次，后续进入不再触发；
+  - 列表 item 中 `highlighted = saved.savedAt == highlightAt`，传入 `highlight = if (highlighted) pulse.value else 0f, latest = highlighted`。
+- **`SkipService.kt`**：移除签名闸门（详见 2.4）；`onServiceConnected` 现在直接进入原有初始化流程；`Toast` import 仍用于其它提示。
+
+### 3.7 新增单测
+
+| 文件 | 数量 | 覆盖 |
+|---|---|---|
+| `customrule/CustomRuleBuilderTest.kt` | 17 | 选择器生成优先级/转义；5 种匹配方式 × 中心点点击的编译与元数据往返；自定义坐标点击/长按根锚点+position；中心点点击/长按无 `position`；节点点击/节点长按；滑动拖线两点编译 `swipeArg`、方向计算、时长校验；旧枚举序列化名兼容；`selectorOverride` 校验/编译/不存在覆盖；类名 `ImageView` 选择器追加尺寸/层级/index/位置并保持唯一且可编译；默认命名序号；替换/删除保护；`GkdExecutionCatalog.hasMatchDemand`；`toastOnMatch`；`scopeConfirmed` 持久化与校验 |
+| `customrule/CustomRuleDraftStoreTest.kt` | 2 | 草稿保存/更新/删除/磁盘重载；损坏文件容错 |
+| `customrule/SnapshotHitPickerTest.kt` | 4 | 浅层小徽标 vs 深层大容器命中排序；深层小内容可达；不可见/可编辑/零尺寸/范围外排除；初始祖先候选细→粗排序 |
+| `customrule/RuleQuickTestTest.kt` | 4 | 快捷测试引擎：五种匹配方式在快照树上的求值（不依赖最终操作）、全部满足与快照不完整标记、空元素列表不通过、`selectorOverride` 手动条件驱动且跳过模式参数 |
+| `SettingsLayoutTest.kt`（修改） | — | 移除 `signature_rejected` 诊断断言；断言快照学习完成分支不再含 `open_learning_snapshot` 与「正在打开本机副本」 |
+
+### 3.8 命中 Toast 执行链路（R9）
+
+- `Rule.toastOnMatch`（`engine/RuleModels.kt:510`，默认 false）由 `GkdRuleDocument.load` 从 `_sheepskip.toastOnMatch` 解析；编译端 `CustomRuleCompiler.kt:73` 在开启时写入。
+- 无障碍路径：`engine/RuleEngine.kt:229` 的 `completed` 回调在 `result.result && result.action != "none"` 通过后进入 `post { ... }`，若 `rule.toastOnMatch` 为真则 `Toast.makeText(service, rule.note … , LENGTH_SHORT).show()`，与命中记录/HIT 写入同一主线程时机。
+- 自动化（特权输入）路径：`priv/AutomationRuntime.kt:453` 的 `completed` 回调 `handler.post { ... }` 中同样判断 `rule.toastOnMatch` 并弹 Toast。
+- Toast 文案优先级：`rule.note` → `rule.groupName` → `"自定义规则"`；仅规则创建器 v2 规则可设置该标记，旧规则/订阅规则 `toastOnMatch=false` 不会弹。
+- 保存提示：`ui/pages/RuleCreatorPage.kt` 的 `save()` 成功分支仅 `!outcome.active`（草稿）时 Toast「已保存为草稿；内容完善后才能启用」；生效时静默并停留页面（见 3.11）。
+
+### 3.9 最终动作语义（R10 / R14 → R15）
+
+- `ActionType`（`CustomRuleSpec.kt`）：`@SerialName("COORDINATE_CLICK") CLICK("点击")`（自定义坐标点击）、`CLICK_NODE("节点点击")`、`@SerialName("CENTER_CLICK") CLICK_CENTER("中心点点击")`、`LONG_CLICK("长按")`（自定义坐标长按）、`LONG_CLICK_NODE("节点长按")`、`LONG_CLICK_CENTER("中心点长按")`、`SWIPE("滑动")`、`BACK("返回")`、`@SerialName("ELEMENT_CLICK") LEGACY_CLICK("元素点击（旧）")`（兼容旧草稿，仅现有规则为该类型时显示）。
+- `FinalAction` 字段：`targetElement`（节点类动作 / 旧元素点击）、`point`（CLICK / LONG_CLICK 自定义坐标，归一化比例）、`swipeStart` / `swipeEnd`（SWIPE 拖线两点，归一化比例）；`ActionConfig.swipeDirection` 记录方向（由 `CustomRuleSpecs.swipeDirectionOf(start,end)` 计算：|dx|≥|dy| 取左右，否则上下）、`swipeDurationMs` 默认 300。
+- 校验（`CustomRuleSpecs.validate`）：CLICK / LONG_CLICK 必须有 `point`（0..1）；SWIPE 必须有 `swipeStart`、`swipeEnd`、不同点，方向合法、时长 50..2000；CLICK_NODE / CLICK_CENTER / LONG_CLICK_NODE / LONG_CLICK_CENTER / LEGACY_CLICK 必须有 `targetElement`；BACK 无需目标。`tapMillis` 1..499 仅校验 CLICK / CLICK_CENTER / LEGACY_CLICK。
+- 编译（`CustomRuleCompiler`）：目标/动作/附加字段与 3.3 表一致。CLICK、LONG_CLICK、SWIPE、BACK 的 `matches` 末位为根锚点 `[parent=null]`；节点类与旧元素点击末位为 `targetElement.selector`。根锚点使 `position` 以窗口 width/height 换算（自定义坐标比例），SWIPE 的 `swipeArg` 用 `screenWidth * fx` / `screenHeight * fy` 表达式；`learnedTap` 仅 CLICK / CLICK_CENTER / LEGACY_CLICK 写入。
+- 原生执行语义（`li/gkd/app/matching/action/ActionPerformer.kt`）：
+  - 点击 → `ClickCenter`（根节点 rect=窗口，position 按宽高比例求值），触摸路由由 `TapContext`（learnedTap route/millis）决定，经 transport/特权输入/无障碍手势执行；
+  - 长按 → `LongClickCenter`（根锚点 + position，`LONG_DURATION = 500ms`，不走 learnedTap 路由）；
+  - 中心点点击 → `ClickCenter`（目标元素无 position → `calculateActionPosition` 返回节点矩形中心），走 learnedTap；
+  - 中心点长按 → `LongClickCenter`（目标元素中心，500ms）；
+  - 节点点击/节点长按 → `ACTION_CLICK` / `ACTION_LONG_CLICK`（`clickNode` / `longClickNode`）；
+  - 旧元素点击 → `Click`（可点走 ACTION_CLICK，否则触摸中心）；
+  - 滑动 → `Swipe`：`swipeArg.start/end` 用屏幕宽高比例表达式求值（`screenSize`），经 transport/特权/手势执行 `swipeArg.duration`；
+  - 返回 → 系统返回。
+- UI（`RuleCreatorPage.FinalActionSection`）：8 个动作芯片（3 列），`LEGACY_CLICK` 仅旧规则显示；`CLICK/LONG_CLICK` 按钮为「设置点击位置/设置长按位置」，进入快照展示界面 POINT 模式点选坐标（不渲染节点边框）；`SWIPE` 按钮为「设置滑动线」，进入新增 SWIPE 模式拖线选起点/终点，实时显示方向与两点百分比，支持「重新选择」；节点类动作按钮为「设置目标」走元素选点；摘要分别显示坐标百分比、目标元素、滑动方向与起止点；SWIPE 显示方向（只读，由划线得出）与时长输入；触摸方式仅 CLICK / CLICK_CENTER / LEGACY_CLICK 显示。
+- 快照展示界面新增 `SnapshotPickMode.SWIPE` 与 `SnapshotPickResult.Swipe(start,end,direction)`；`SnapshotPickViewer` 增加 `initialSwipeStart/initialSwipeEnd`，拖动实时画线、圆点起点/终点与方向文字；`ViewerRequest.PickSwipe` 保存两点与方向到 `FinalAction`/`ActionConfig`。
+- 兼容：旧草稿反序列化 `ELEMENT_CLICK→LEGACY_CLICK`、`CENTER_CLICK→CLICK_CENTER`、`COORDINATE_CLICK→CLICK`；`oldActionEnumSerialNamesStillDecode` 锁定。
+
+### 3.10 规则快捷测试实现（R11）
+
+- `customrule/RuleQuickTest.kt`（72 行）：`ElementTestResult(name, mode, matched, matchedCount, error)`、`SnapshotTestResult(savedAt, pkg, activityId, incomplete, elements)`（含 `allMatched`/`passedCount`）；`RuleQuickTest.evaluate(spec, snapshot)`：
+  - 用 `AiSnapshotAdapter(snapshot.tree)` 适配快照节点树；每次求值新建适配器。
+  - 每条元素规则先检查参数完整性（元素未选 / RANGE 缺范围 / 宽高缺比较方式或数值 → 该项 `error` 对应文案，不通过）；`NOT_EXISTS` 取 `element.selector`，其余取 `ElementSelectorBuilder.selectorFor(rule)`。
+  - `SelectorCache.compile(selectorText)`；失败则 `error = "选择器无法编译"`；成功则遍历 `snapshot.tree.nodes` 执行 `compiled.match(node, adapter, MatchOptions(false))`，把返回目标 id 去重收集：`NOT_EXISTS` 通过条件为集合为空，其余为集合非空；`matchedCount = ids.size`。
+  - 结果记录 `adapter.incomplete`（快照节点树不完整），不读取/不修改 `spec.action`；函数为纯本地只读。
+- `ui/pages/RuleTestDialogs.kt`（241 行）：
+  - `SnapshotMultiPickerDialog(pkg, appName, onDismiss, onConfirm)`：与单张选择器相同的快照加载逻辑（过滤录制记录与 `pkg`），`selected: Set<Long>` 多选状态，2 列 `LazyVerticalStaggeredGrid`，复用 `SnapshotThumbCard(selected=...)` 绘制右上角勾选圆圈；已选计数/清空；「开始测试（N）」按列表顺序回传所选 `LearningSnapshot`。
+  - `RuleTestResultDialog(ruleName, results, onDismiss)`：汇总条 + `LazyColumn`（`lazyListItems`）逐快照卡片，展示时间/包名/Activity、整体满足状态、不完整提示、逐元素 ✓/✗ 与明细；关闭按钮。
+- `ui/pages/RuleCreatorSnapshot.kt`（570 行）：`SnapshotThumbCard` 改为 `internal` 并新增 `selected: Boolean? = null`（非空时显示右上角圆形勾选标记，选中为 accent 底 + Check 图标）；`formatSnapshotTime` 改为 `internal` 供结果弹窗复用。
+- `ui/pages/RuleCreatorPage.kt`（828 行）：新增状态 `showTestPicker / testResults: List<SnapshotTestResult>? / testing / testError`；`runQuickTest(snapshots)` 在 `Dispatchers.Default` 逐张 `RuleQuickTest.evaluate`，完成后 `testResults` 展示结果弹窗；底部保存按钮下方新增 `BuilderPillButton("规则快捷测试", …)`、说明文案与错误提示；无元素规则时禁止打开选择器并提示；测试选择器/结果对话框挂在页面末尾。
+
+### 3.12 匹配条件文本框显示/编辑实现（R13）
+
+- 模型：`ElementRule.selectorOverride: String? = null`（`CustomRuleSpec.kt:98-99`）；非 null 即手动覆盖完整匹配条件（即使为空白也视为手动，校验报「匹配条件不能为空」）。
+- 生效选择器：`ElementSelectorBuilder.effectiveSelector(rule)`（`ElementSelectorBuilder.kt:88`）：override 非 null 取其 trim；否则 `NOT_EXISTS` 用 `rule.element.selector`，其余用 `selectorFor(rule)`。`CustomRuleCompiler`（matches 条件段 / excludeAllMatches）、`RuleQuickTest.evaluate`、`CustomRuleSpecs.validate` 统一使用它；`selectorOverride != null` 时跳过 RANGE/HEIGHT/WIDTH 自动参数校验。
+- UI：`RuleCreatorElements.ElementRuleCard` 底部新增 `OutlinedTextField`（label「匹配条件（GKD 选择器，可编辑）」，value = `effectiveSelector(rule)`，onValueChange 写 `selectorOverride`，2–5 行）；`customSelector=true` 时显示「已手动编辑匹配条件；切换匹配方式/参数会恢复自动生成」与「恢复自动」；`RuleCreatorPage` 在切换匹配方式（`changeMode`）、切换比较方式、修改数值、重新拖拽范围（`onViewerConfirm` SelectRange）时清空 `selectorOverride = null` 恢复自动生成。
+- 编译/快捷测试对空白手动条件给出明确错误，不会生成空选择器。
+
+### 3.13 草稿切换、返回路径与范围确认持久化（R17–R19）
+
+- `customrule/RuleCreatorHandoff.kt`（33 行，新增）：`Saved(rule, at, fromDraftId)` 短时缓存（默认 15 秒有效）：
+  - `remember(rule, fromDraftId)`：`Store.saveCustomRuleV2` 在草稿补全生效、调用 `drafts.delete(editingDraftId)` 之前调用，登记 `draftId → 新规则`；UI 保存成功后同样以 `fromDraftId = editingDraftId` 再登记一次。
+  - `recent(pkg, id)`：规则分支查不到规则时作为兜底；`savedFromDraft(draftId)`：草稿分支发现草稿已被删时返回刚生成的规则。
+- `ui/pages/RuleCreatorPage.kt`：
+  - 草稿分支 `draft == null` 时先查 `RuleCreatorHandoff.savedFromDraft(editDraftId)`，命中则 `LaunchedEffect { onPersisted(savedRule.pkg, savedRule.id, null) }` 自动切到新规则编辑态，渲染「正在打开已保存的规则…」而不是错误；
+  - 规则分支 `rule == null` 时用 `RuleCreatorHandoff.recent(editPkg, editRuleId)` 兜底；仍缺失时显示「正在读取规则…」，`LaunchedEffect` 在 `Dispatchers.IO` 调用一次 `repo.reloadLocal()` 后若仍不存在才显示「未找到这条规则，可能已被删除。」；
+  - `CustomRuleSpec.scopeConfirmed` 替代页面局部 `scopeConfirmed` 状态：DescriptionSection 复选框绑定该字段，保存规格时随之持久化；`PICK MatchWindow` 更换快照时重置 `scopeConfirmed = false`。
+- `data/Store.kt`：`saveCustomRuleV2` 移除 `scopeConfirmed` 参数（改由 `CustomRuleSpecs.validate(spec)` 读取 `spec.scopeConfirmed` 校验）；此前的 `if (...) issues += "请确认按应用范围匹配"` 移入 `CustomRuleSpecs.validate`。
+- `CustomRuleSpec.kt`：新增 `scopeConfirmed: Boolean = false`；`validate` 在 `matchWindow.activityId` 为空且 `matchTimeMs<=0` 且未勾选时给出「请确认按应用范围匹配」。
+- `MainActivity.kt` / `CustomRulesPage.kt`：新增 `customListPkg`（`rememberSaveable`），`CustomRulesPage(selectedPkg = customListPkg, onSelectPkg = { customListPkg = it })`；包内规则页点击进入时保持该值，返回后恢复到该应用的规则列表页；`CustomRulesPage` 内部 `selected` 改为受控 `selectedPkg`，`back()` 在应用层调用 `onSelectPkg(null)` 回到自定义名单根页，在根页调用 `onBack()` 退出。
+
+### 3.14 自定义名单导入导出实现（R20）
+
+- 新增 `customrule/CustomRuleTransfer.kt`（20 行）：`EXPORT_SUBSCRIPTION_ID = 2_026_122_901L`、`EXPORT_NAME = "羊跳跳自定义规则"`；`buildExport(models: List<Rule>): String` 要求非空，按 `pkg to id` 去重后调用 `GkdRuleDocument.fromModels(unique, id = EXPORT_SUBSCRIPTION_ID, name = EXPORT_NAME).toString()` 输出 GKD 兼容订阅 JSON。
+- `ui/pages/CustomRulesPage.kt`：
+  - 新增 `exportLauncher`（`StartActivityForResult` → 回调中在 `Dispatchers.IO` 调 `CustomRuleTransfer.buildExport(rules)`，以 `contentResolver.openOutputStream(uri, "wt")` 写入 UTF-8，成功后设置 `transferMessage` 并 Toast；失败提示「导出失败：…」并清空 `pendingExportRules`）。
+  - 新增 `importLauncher`（读取所选 URI 文本 `transferBackup.readDocument(uri)` → `pendingImportText`；失败提示「读取文件失败：…」）。
+  - 新增 `launchExport(rules)`（生成默认文件名「羊跳跳-自定义规则-yyyyMMdd-HHmmss.json」、`type = RuleBackup.MIME`）与 `launchImport()`（`ACTION_OPEN_DOCUMENT`、`type = */*`）。
+  - 列表顶部新增「导入」「导出」按钮；导出弹窗（全选 + 按应用行 + 复选框 + 规则条数，`LsAlertDialog`），导入弹窗（`LaunchedEffect(importText)` 在 IO 收集已安装包 + `RuleBackup.knownPackages(repo.nativeSnapshot())`，在 Default 调 `parseBackup`；`acceptPartial` 复选；确认后 `store.importNativeRules(pp.nativeRulesText)` + `repo.reloadLocal()` + `AppState` 规则刷新 + `AutomationRuntime.reloadCurrentRules()`）。
+  - 新增 `transferMessage` / `pendingExportRules` / `showExportPicker` / `exportSelected` / `pendingImportText` 状态与 `context = LocalContext.current`、`transferBackup = remember { RuleBackup(context) }`。
+- 复用既有 `RuleBackup.parseBackup(text, knownPackages)`：GKD 原生订阅（`GkdRuleDocument.isNative`）、羊跳跳备份（`app == "sheepskip"`）、李跳跳规则库（`LttNativeImport.parse`）都归一为 `Parsed(learned, user, nativeRulesText, sourceLabel, issues, notices, ...)`；导入只消费 `nativeRulesText`，不调用 `applyBackup`，因此不改设置与分类开关。
+- `Store.importNativeRules(text)` 内部 `GkdRuleDocument.merge(readNativeRuleDocument(), GkdRuleDocument.parse(text))` → `writeLocalRuleDocument` → `repo.reloadLocal()`，与导入弹窗后续显式 reload 幂等。
+- 单测：`CustomRuleBuilderTest.exportBuildsGkdCompatibleConfigWithMultipleAppsAndRoundTrips`——编译 Demo / Other 两个应用各一条规则，`buildExport` 后 `GkdRuleDocument.parse`、`isNative`、`load` 校验两条规则、`pkg`/`id`、builder 元数据（动作类型、`toastOnMatch`、元素列表）往返保留，`merge(empty, root)` 后仍为 2 条。
+
+### 3.11 保存后停留页面实现（R12）
+
+- `customrule/CustomRuleDraftStore.kt`：`CustomRuleSaveOutcome` 新增 `spec: CustomRuleSpec? = null`（实际落盘的规范化规格）。
+- `data/Store.kt:672`（生效）/`:695`（草稿）：`saveCustomRuleV2` 返回 `CustomRuleSaveOutcome` 时分别带 `spec = normalized`（名称/备注已 trim）与 `spec = draftSpec`（草稿名为空时已补默认名）。
+- `ui/pages/RuleCreatorPage.kt`：
+  - `RuleCreatorPage` 参数移除 `onSaved`，新增 `onPersisted: (pkg: String?, ruleId: String?, draftId: String?) -> Unit`（MainActivity 传入更新 `ruleCreatorEditPkg/Id/DraftId`，不改变 `showRuleCreator`）。
+  - `RuleCreatorPage` 收集 `CustomRuleDraftStore.revision`，`remember(editDraftId, draftRevision)` 重载草稿，使同一草稿再次保存后 `initial` 同步更新。
+  - `save()` 成功后：`outcome.spec` 回填 `spec` 状态（消除 trim 引起的假脏标记）；若 `!outcome.active` 弹草稿 Toast 并 `onPersisted(null, null, draft.id ?: editingDraftId)`；若生效则 `onPersisted(savedRule.pkg, savedRule.id, null)`；**不再调用退出回调**。
+  - 父状态变化驱动 Page 切换到对应分支（编辑规则 / 编辑草稿）并使用新 key 重建 `RuleCreatorContent`，`initial` 为已保存规格；编辑现有规则时 `repo.localDocuments` 更新刷新 `Rule.editing`/`initial`，后续保存始终走 `editingRule` 更新同一 id。
+  - 退出仅由 `SubpageHeader` 左上角返回 / 系统返回触发 `requestBack` → `onBack`（若保存后又有未保存修改仍弹放弃确认）。
+- `MainActivity.kt`：`RuleCreatorPage(...)` 传 `onPersisted = { pkg, ruleId, draftId -> ruleCreatorEditPkg = pkg; ruleCreatorEditId = ruleId; ruleCreatorEditDraftId = draftId }`；移除原 `onSaved` 关闭页面的逻辑。
+- 单测 `RuleQuickTestTest.kt`（3 项）：① 五种匹配方式求值（存在/不存在/范围/高度/宽度、缺失参数报错、计数值）且 `action` 为空也能测试；② 全部满足与 `complete=false` 快照的 `incomplete` 标记；③ 空元素规则不通过。
+
+---
+
+### 3.15 模糊文本与快照 Activity 识别实现（R21–R22）
+
+- `customrule/CustomRuleSpec.kt`：`MatchMode` 新增 `FUZZY_TEXT("模糊文本")`；`ElementRule` 新增 `keyword: String? = null`（@Serializable 默认 null，旧草稿/旧规则可解码）；`CustomRuleSpecs.MAX_KEYWORD = 50`；`validate` 的 `when (rule.mode)` 增加 `FUZZY_TEXT` 分支（trim 后为空报「$label 请输入模糊匹配关键字」，超长报超限）；仅在 `selectorOverride == null` 时校验。
+- `customrule/ElementSelectorBuilder.kt`：新增 `keywordText(value)`（trim + 连续空白压缩为单空格）；`selectorFor` 对 `FUZZY_TEXT` 追加 `[text*="${escape(keywordText(rule.keyword))}"]`；`text*=` 为 GKD 选择器内置包含运算符（`CompareOperator.kt`），无需改引擎。
+- `ui/pages/RuleCreatorElements.kt`：`ElementRuleCard` 新增 `onKeywordChange: (String) -> Unit` 参数；`when (rule.mode)` 增加 `FUZZY_TEXT` 分支，显示说明文字与 `OutlinedTextField`（label「模糊匹配关键字」，placeholder「例如：跳过」，`isError = keyword.isNullOrBlank()`，输入 `take(CustomRuleSpecs.MAX_KEYWORD)`）。
+- `ui/pages/RuleCreatorPage.kt`：`changeMode` 切到 `FUZZY_TEXT` 时保留已有 keyword，否则预填 `item.element.text ?: item.element.desc ?: item.keyword`，并清 `selectorOverride`；`ElementRuleCard` 调用处新增 `onKeywordChange = { text -> spec = spec.copy(elements = ... item.copy(keyword = text, selectorOverride = null) ...) }`。
+- `SkipService.kt`（约 1237 行）：`e.enqueueNativeEvent(event) { pkg, cls -> cls?.takeIf { pkg != null && (isDeclaredActivity(pkg, it) || WindowPageClass.isPage(pkg, it, declared = false)) } }`，使快照页面提示（`snapshotHint.observe` / `learning.observe`）与运行时 `verifiedActivity` 使用同一套页面类判定。
+- `engine/RuleEngine.kt`：`markedActivity` 把原三级取值链记为 `confirmed`，最终 `activity = confirmed ?: currentActivity?.takeIf { currentActivityPkg == pkg && focused(windowId) && learningPageAllowed(pkg, it, service.packageName) }`；弹窗/浮层窗口事件类名不是页面类、或快照开始时没有新窗口事件时，用引擎已确认的页面 Activity 兜底。
+- 单测：`CustomRuleBuilderTest.fuzzyTextModeValidatesKeywordAndCompilesTextContainsSelector`（空关键字校验、自动生成带转义的 `[text*=...]`、编译后 `contextSelectors` 命中、元数据往返保留 keyword、手动覆盖优先）；`CustomRuleBuilderTest.exportedRuleWithoutActivityCompilesAppScopedAndCrossPackageActivityScopesIt`（复现导出配置里「关闭明日提示」的规则：无 activity 可编译；跨包 MainActivity 写入 `activityIds` 后可编译）；`SnapshotLearningTest.crossPackageMainActivityIsKeptForSnapshotPageHintsAndDialogHandoff`（跨包 MainActivity 通过 `learningPageAllowed` 与 `WindowPageClass.isPage`，快照提示与弹窗继承保留该 Activity）。
+
+---
+
+### 3.16 手动 Activity 列表与矩形快照悬浮窗实现（R23–R24）
+
+- `customrule/CustomRuleSpec.kt`：`CustomRuleSpec` 新增 `activityIds: List<String> = emptyList()`（@Serializable 默认空列表，旧草稿/旧规则可解码）；`CustomRuleSpecs` 新增 `MAX_ACTIVITIES = 12`、`MAX_ACTIVITY_LENGTH = 200`、`parseActivityLines(text)`（按 `[\r\n,，;；]+` 拆分、trim、去空、distinct）与 `effectiveActivityIds(spec)`（手填列表优先，否则回退 `matchWindow.activityId`）；`validate` 校验手动项长度/不能含空白/最多 12 个，并用 `effectiveActivityIds(spec).isEmpty()` 判定是否要求「请确认按应用范围匹配」。
+- `customrule/CustomRuleCompiler.kt`：`activityIds` 由 `CustomRuleSpecs.effectiveActivityIds(spec)` 生成原生 `activityIds` JSON 数组（多个页面）；为空时不写该字段（应用范围匹配）。
+- `ui/pages/RuleCreatorPage.kt`：`needsScopeConfirm` 改用 `effectiveActivityIds(spec).isEmpty()`；`PICK MatchWindow` 切到不同应用时 `activityIds = emptyList()`；`DescriptionSection` 新增多行 `OutlinedTextField`（本地原始文本状态 `activityText`，onValueChange 写入 `spec.copy(activityIds = CustomRuleSpecs.parseActivityLines(text))`，避免回车被即时规范化吞掉）、快照识别页面行与「填入」按钮、supportingText 显示当前生效列表；范围确认提示文案更新为「未限定页面 Activity（快照未识别且未手动填写），将按应用范围匹配。」
+- `engine/RuleEngine.kt`：新增只读 `internal fun displayActivity(): String? = currentActivity?.takeIf { it.isNotBlank() }`（读取引擎已确认的当前页 Activity，不抓树、不触发动作）。
+- `ai/DirectMarkOverlay.kt`：`showBar()` 新增 `snapshot == null && learningMode` 分支——竖向 `LinearLayout` 悬浮条（252×68dp + gutter，`rectSurface(palette)` 小圆角矩形自绘背景），标题 TextView「快照 · 点击抓取」+ 页面 TextView（`maxLines = 2`、`TruncateAt.MIDDLE`），`activityLine()` 读取 `service.engine?.displayActivity()`，300ms `handler` 轮询更新；点击 `capture()`、长按 `stop()`、拖动更新 `WindowManager` 位置并沿用 `OverlayPosition` 的 `snapshot` key；辅助函数 `rectSurface(palette)` 自绘 `GradientDrawable` 风格矩形（`recordingFill` 填充 + 白色描边 + 阴影）。
+- 单测：`CustomRuleBuilderTest.manualActivityIdsOverrideSnapshotAndSupportMultiplePages`——验证未手填时使用快照 Activity；手填 MainActivity + AnimatedCommercialSheetDialog 覆盖并编译出两条 `activityIds`、往返 builder 保留；`parseActivityLines` 拆行/逗号去重；无快照 Activity 时需确认、手填后无需确认；含空格名称被校验拒绝。
+
+---
+
+### 3.17 订阅超时并发、Activity 展示与更新结果实现（R25–R28）
+
+- `engine/UpdateNetwork.kt`（139 行）：新增 `RULE_TIMEOUT_MS = 10_000L`、`ruleClient`（callTimeout 10s、followRedirects/followSslRedirects=true、retryOnConnectionFailure=false）、守护线程池 `rulePool`、`ruleCall(url)`、`concurrently(urls, timeoutMs, task)`：并发提交所有 URL 任务，统一截止时间到点后未完成的 `cancel(true)` 并返回 `Result.failure(TimeoutException)`，已完成但等待晚的 Future 通过 `isDone` 仍可取回成功结果。
+- `engine/SubscriptionClient.kt`（598 行）：`checkVersion`/`downloadAux` 改用 `fetchText(url, limit, tooLarge)`（OkHttp 10s 硬截止、32MB 上限、版本信息 16KB 上限）；`refresh` 改为 `UpdateNetwork.concurrently` 并发抓主/备，`MainCandidate.Fetched/Failed` 纯拉取校验后再按顺序 `commitMain`；`refreshOne` 保留单源 5s 实现；`refreshAux` 新增 `concurrent` 重载，生产 wrapper 传 `concurrent = true`，抽出 `accept(index, url, text)` 统一校验/身份不符/up_to_date/写入逻辑，并发分支对每个候选的结果按顺序处理并列出超时原因。
+- `engine/ForegroundUpdateChecks.kt`（269 行）：`checkSubscription` 的多个版本探测地址改为 `UpdateNetwork.concurrently` 并发 10 秒；新增 `LastUpdate`、`mainLastUpdate`、`rememberMainUpdate`、`lastMainUpdate`（prefs key `main_last_ok/main_last_message/main_last_at`）；`updateSource` 的 main 分支成功/失败/异常时写入上次结果。
+- `ui/pages/RulesPage.kt`（1565 行，`SourcesPage`）：主订阅行收集 `ForegroundUpdateChecks.subscription` 与 `mainLastUpdate`（初始化读取 `lastMainUpdate(context)`），显示上次更新成功/失败 + 时间 + 消息；辅助源行拼接「上次更新成功/失败 · 时间 · 状态」并使用 error 色。
+- `SkipService.kt`（2331 行）：窗口状态分支记录 `displayPageActivity/displayPagePkg`（`@Volatile`），新增 `currentPageActivityForDisplay()`。
+- `engine/RuleEngine.kt`（13788 行）：`displayActivity()` 改为优先 `SkipService.currentPageActivityForDisplay()`，其次 `snapshotHint.current()?.activity`，最后 `currentActivity`。
+- `ai/DirectMarkOverlay.kt`（636 行）：`showMarker` 的 `onDraw` 顶部绘制 Activity 条（`bannerPaint/bannerText`，`TextUtils.ellipsize`）；矩形悬浮条沿用 `displayActivity()` 轮询。
+- `ui/pages/RuleCreatorSnapshot.kt`（652 行）：`SnapshotPickViewer` 在 `SubpageHeader` 内顶部加入 `Activity：...` 文本。
+- 新增单测 `engine/SubscriptionConcurrentRefreshTest.kt`（57 行，2 项）：`concurrently` 300ms 截止时挂起来源报超时、快速结果与异常各自保留；`refreshAux(concurrent=true)` 主链接挂起 30s 时快速镜像在 10 秒截止内成功采用（`usedMirror=true`、`status="mirrored"`）。
+
+---
+
+### 3.18 R29 实现细节
+
+- `engine/UpdateNetwork.kt`：`RULE_TIMEOUT_MS` 5_000L → 10_000L（注释同步）；`concurrently` 超时文案 `${timeoutMs / 1000}秒无响应，已跳过`。
+- `engine/SubscriptionClient.kt`：主订阅与辅助源的超时文案改为 `${UpdateNetwork.RULE_TIMEOUT_MS / 1000}秒无响应，已跳过`。
+- `SkipService.kt`（2372 行）：新增 `windowTitleActivity(title)`、`resolveWindowActivity(expectedPkg)`、`rememberDisplayActivity(pkg, activity)`；`TYPE_WINDOW_STATE_CHANGED` 分支 `resolvedActivity = verifiedActivity(...) ?: resolveWindowActivity(evPkg)?.second`。
+- `engine/RuleEngine.kt`（13796 行）：`displayActivity()` 增加 `svc.resolveWindowActivity()` 兜底并回写；`markedActivity` 增加 `windowTitle` 兜底（需 focused(windowId) 且 learningPageAllowed）。
+- `ui/pages/SavedLearningControls.kt`（904 行）：`SnapshotEditor` 的 `LazyColumn` 顶部新增 Activity 文本项。
+- `customrule/ElementSelectorBuilder.kt`（164 行）：`selectorFor` 顶部处理 FUZZY_TEXT：`useDesc = base.startsWith("[desc=") || (!base.startsWith("[text=") && element.text 为空 && element.desc 非空)`；返回 `visible + "[desc*=\"$escaped\"]"` 或 `visible + "[text*=\"$escaped\"]"`；其余模式仍为 `base + suffix`。
+- 单测：`CustomRuleBuilderTest.fuzzyTextFuzziesDescWhenIdentityUsedDescAndDropsExactBase`（新增，总 22 项）；`RuleQuickTestTest.fuzzyTextUsesDescOrTextAccordingToOriginalIdentityAndMatchesSnapshot`（新增，总 5 项：desc 节点 `desc*=` 命中、text 节点 `text*=` 命中、desc-only 快照手写 `text*=` 不命中）；`SubscriptionConcurrentRefreshTest` 第二项改为 10 秒截止（主链接 sleep 30s，elapsed < 12s）。
+
+---
+
+### 3.19 R30 实现细节
+
+- `customrule/ElementSelectorBuilder.kt`（176 行）：新增 `identityGeometry` 正则（匹配 `[width=W && height=H]`、`[depth=]`、`[index=]`、`[left=.. && top=..]`）与 `withoutGeometry(selector)`；`selectorFor` 中 `WIDTH/HEIGHT` 单独分支：WIDTH 返回 `withoutGeometry + [width op value]`；HEIGHT 返回 `withoutGeometry + [width=element.width]（>0 时）+ [height op value]`。`RANGE`、`EXISTS`、`NOT_EXISTS`、`FUZZY_TEXT` 逻辑不变。
+- `ui/pages/RuleCreatorElements.kt`（226 行）：`MatchMode.HEIGHT, MatchMode.WIDTH` 分支顶部新增说明文本。
+- `SkipService.kt`（2383 行）：窗口状态分支对 `displayPageActivity` 的更新加上 `evPkg != packageName && evPkg != "com.android.systemui" && !e.isKeyboardInput(evPkg)` 守卫；解析为空且换包时优先用 `lastRealActivity[evPkg]`、不再清空显示；`lastRealActivity` 类型改为 `java.util.concurrent.ConcurrentHashMap`；`resolveWindowActivity` 增加标题为空时对 focused/active/期望包窗口取 `lastRealActivity[pkg]` 的回退。
+- `engine/RuleEngine.kt`（13797 行）：`displayActivity()` 顺序改为实时 `svc.resolveWindowActivity()`（回写）→ `currentPageActivityForDisplay()` → `snapshotHint.current()` → `currentActivity`。
+- 单测：`CustomRuleBuilderTest.widthAndHeightModesDropFixedGeometryAndKeepOnlyRequestedParameters`（HEIGHT 生成 `[name="android.widget.ImageView"][visibleToUser=true][width=100][height>50]`，WIDTH 生成 `[name="android.widget.ImageView"][visibleToUser=true][width<120]`，编译有效）；`RuleQuickTestTest.heightJudgementKeepsFixedWidthAndUsesDynamicHeight`（同宽 100、不同高 80/60 的两个 ImageView 都被 `[width=100][height>50]` 命中，宽高判断均计 2 个）；原有 `elementClickCompilesAllFiveModesAndRoundTripsBuilder` 的 HEIGHT 断言更新为带 `[width=80]`。
+
+---
+
+### 3.20 R31 实现细节
+
+- `engine/GkdExecutionHost.kt`（1228 行）：`event()` 在 `allowed()` 检查后新增 `STATE_CHANGED` 过滤：`ownPackage = pkg == service.packageName`；`nonApplication = readWindows().any { it.id == event.windowId && it.type != AccessibilityWindowInfo.TYPE_APPLICATION }`；任一成立即记录诊断并 return。
+- `SkipService.kt`（2386 行）：`enqueueNativeEvent` 的 activity lambda 计算 `direct` 后追加 `?: if (pkg != null) resolveWindowActivity(pkg)?.second else null`。
+- 验证：`GkdExecutionInputTest` 49/49、`GkdNativePrimaryTest` 71/71、`SnapshotLearningTest` 119/119、`SettingsLayoutTest` 61/61 通过；全量 1509 项，唯一失败仍是既有 JDK 25 环境用例 `UpdateNetworkTest.manifestReadsRedirectedBodyAndRejectsHttpErrorsAndOversizedPayloads`。
+
+---
+
+### 3.21 R32–R33 实现细节
+
+- `engine/LearningSnapshotStore.kt`（462 行）：新增 `savedTimes()`，从 `learning-controls-<timestamp>.json` 文件名解析时间（legacy 文件单独读取 savedAt），不解析节点树。
+- `ui/pages/SnapshotPager.kt`（52 行，新增）：`SNAPSHOT_PAGE_SIZE = 6`、`SnapshotPager(archive, pkg)` 的 `firstPage()`/`nextPage()`，游标分页 + `hasMore`；`ui/pages/RuleCreatorSnapshot.kt`（711 行）与 `ui/pages/RuleTestDialogs.kt`（301 行）的弹窗改用分页状态、`rememberLazyStaggeredGridState()`、`snapshotFlow` 检测用户滚动、`derivedStateOf` 检测 `lastVisible >= total - 2` 自动加载、footer「加载更多」；单测 `SnapshotPagerTest`（49 行，1 项）验证首屏 6 张、第二页 3 张、hasMore=false、按应用过滤与时间降序。
+- `priv/TopActivityProbe.kt`（72 行，新增）：解析 `Window{... u0 pkg/cls}` 与 `ActivityRecord{... u0 pkg/cls}`；`parse(raw)` 独立可测；单测 `TopActivityProbeTest`（33 行，2 项）覆盖聚焦底部弹窗类与顶层 MainActivity 的区分、短类名补包名、`mCurrentFocus=null` 退化。
+- `SkipService.kt`（2489 行）：`rememberDisplayActivity` 记录 `displayPageAt`；新增 `privilegedPage/privilegedPageAt/privilegedRequestAt/privilegedProbeInFlight` 与 `requestPrivilegedActivityProbe()`；`resolveWindowActivity()` 开头请求探测并优先返回 1.5 秒内的特权结果、结尾回退 10 秒内结果；`displayEventPage(pkg, cls, declared)` 与 `acceptableTitle(pkg, title)`；`window-state` / `WINDOWS_CHANGED` 分支使用 `displayEventPage -> resolveWindowActivity -> verifiedActivity` 顺序并触发后台探测；`enqueueNativeEvent` 的 activity lambda 增加 `displayEventPage` 兜底；`learningPageAllowed` 接受 `...Dialog` 结尾类；`windowTitleActivity` 接受 `Activity/Fragment/Dialog` 结尾标题并排除 android./androidx./com.android./com.google.android./java./kotlin. 前缀；`lastRealActivity`/标题写回只记录 Activity/Fragment 级页面。
+- 全量单测 1512 项（1 失败为既有 JDK 25 UpdateNetworkTest 环境用例）；APK 41.89 MB（2026-12-29 16:54:16）。
+
+---
+
+### 3.22 R34 实现细节
+
+- `li/gkd/app/matching/input/ForegroundWindowTracker.kt`（58 行）：新增 `updateCurrentActivity(appId, activity)`。
+- `engine/GkdExecutionInput.kt`（274 行）：新增 `externalActivity(appId, activity, policy)`。
+- `engine/GkdExecutionHost.kt`（1244 行）：新增 `confirmPrivilegedPage(pkg, activity)`，成功后 `diagnostic("native.activity", "privileged_page", …)` + `confirmForeground()`。
+- `engine/RuleEngine.kt`（13804 行）：新增 `applyPrivilegedActivity(pkg, activity)`；`SkipService.kt`（2492 行）探测线程 `engine.post { eng.applyPrivilegedActivity(top.pkg, cls) }`。
+- 新增单测 `GkdExecutionInputTest.privilegedExternalActivityUpdatesOnlyCurrentForegroundPackage`（GkdExecutionInputTest 共 50 项）：验证其他包被忽略、同包 MainActivity→跨包 BottomSheetDialog 更新当前窗口并进入 pending、重复值不触发、可回切 MainActivity。全量 1513 项（唯一失败为既有 JDK 25 `UpdateNetworkTest` 环境用例）。
+
+---
+
+### 3.23 R35 实现细节
+
+- `SkipService.kt`（2516 行）：新增 `privilegedResumed/privilegedResumedAt` 与 `freshPrivilegedResumed(pkg)`；`requestPrivilegedActivityProbe()` 中 `staleOtherApp` 判定替代 `now >= displayPageAt`；`engineActivity = resumed ?: focused.takeIf { endsWith Activity/Fragment }`；`enqueueNativeEvent` activity lambda 优先 `freshPrivilegedResumed(pkg)`。
+- 验证：`GkdExecutionInputTest` 50/50、`GkdNativePrimaryTest` 71/71、`TopActivityProbeTest` 2/2、`RuntimeCompatibilityTest` 27/27 通过；全量 1513 项（唯一失败为既有 JDK 25 `UpdateNetworkTest` 环境用例）。
+
+---
+
+### 3.24 R36 撤回记录
+
+- `engine/GkdExecutionHost.kt`（回退到 1228 行）：移除 R34 添加的 `confirmPrivilegedPage`。
+- `engine/GkdExecutionInput.kt`（回退到 257 行）：移除 `externalActivity`。
+- `engine/RuleEngine.kt`（回退到 13797 行）：移除 `applyPrivilegedActivity`。
+- `li/gkd/app/matching/input/ForegroundWindowTracker.kt`（回退到 46 行）：移除 `updateCurrentActivity`。
+- `SkipService.kt`：移除 `privilegedResumed/privilegedResumedAt/freshPrivilegedResumed`，探测线程恢复不调用主引擎，lambda 恢复 R33 顺序。
+- `GkdExecutionInputTest.kt`：移除 `privilegedExternalActivityUpdatesOnlyCurrentForegroundPackage`（49 项）。
+- 文件行尾已统一恢复为 LF（`core.autocrlf=false`）；全量 1512 项测试仅剩既有 `UpdateNetworkTest` JDK 25 环境失败；APK 2026-12-29 17:15:42，41.89 MB。
+
+---
+
+### 3.25 R37 实现细节
+
+- `SkipService.kt`：`requestPrivilegedActivityProbe()` 的 `if (!cls.isNullOrBlank() && now >= displayPageAt)` 改为 `!switchedAway` 判断；新增 `homePackageName`。
+- 验证：全量 1512 项，唯一失败仍是既有 JDK 25 `UpdateNetworkTest` 环境用例；APK 41.89 MB（2026-12-29 17:21:49）。
+
+---
+
+## 4. 涉及文件清单
+
+### 4.1 新增（17 个源码/测试文件 + 3 个文档）
+
+| 文件 | 行数 | 作用 |
+|---|---|---|
+| `app/src/main/java/com/sheepskip/app/customrule/CustomRuleSpec.kt` | 320 | v2 模型（含 `toastOnMatch`、`scopeConfirmed`、`keyword` 模糊文本关键字、`activityIds` 手填多页面、`selectorOverride`、ActionType、`swipeStart/swipeEnd`、滑动方向/时长）、校验、默认命名、`parseActivityLines`/`effectiveActivityIds` |
+| `app/src/main/java/com/sheepskip/app/customrule/RuleCreatorHandoff.kt` | 33 | 保存生效/草稿转规则的短时交接缓存（`recent` / `savedFromDraft`） |
+| `app/src/main/java/com/sheepskip/app/customrule/CustomRuleTransfer.kt` | 20 | 自定义规则 GKD 兼容配置文件导出构造（`buildExport`） |
+| `app/src/main/java/com/sheepskip/app/customrule/ElementSelectorBuilder.kt` | 176 | 快照节点 → GKD 选择器；`effectiveSelector` 手动条件覆盖；类名/重复标识追加尺寸+层级（及 index/位置）；`FUZZY_TEXT` 按原身份字段生成 desc*/text* 并转义；WIDTH 去固定几何只留宽度条件，HEIGHT 保留固定宽度 + 动态高度条件 |
+| `app/src/main/java/com/sheepskip/app/customrule/CustomRuleCompiler.kt` | 154 | v2 规格 → 原生 GKD 文档（坐标点击/长按、节点类动作、拖线 swipeArg、多 `activityIds` 数组、`_sheepskip.toastOnMatch`、手动条件） |
+| `app/src/main/java/com/sheepskip/app/customrule/CustomRuleDraftStore.kt` | 75 | 草稿文件存储、`revision` 信号、结果类型（含 `spec`） |
+| `app/src/main/java/com/sheepskip/app/customrule/SnapshotHitPicker.kt` | 48 | 快照选点命中集合与排序 |
+| `app/src/main/java/com/sheepskip/app/customrule/RuleQuickTest.kt` | 73 | 规则快捷测试求值引擎（只读匹配元素条件，支持手动条件，不执行最终操作） |
+| `app/src/main/java/com/sheepskip/app/ui/pages/RuleCreatorPage.kt` | 933 | 规则创建页与状态（含自定义坐标点击/长按、中心点点击/长按、节点动作、滑动拖线、命中提示开关、`scopeConfirmed` 持久化、保存生效静默且停留页面、草稿转规则交接、规则快捷测试、模糊文本关键字输入与预填、手动多 Activity 输入与快照页面填入） |
+| `app/src/main/java/com/sheepskip/app/ui/pages/RuleCreatorElements.kt` | 221 | 元素规则区块组件（含可编辑匹配条件文本框与恢复自动、模糊文本关键字输入框） |
+| `app/src/main/java/com/sheepskip/app/ui/pages/RuleCreatorSnapshot.kt` | 646 | 快照选择弹窗与选点查看器（ELEMENT/RANGE/POINT/SWIPE 四态）；`SnapshotThumbCard` 支持勾选标记 |
+| `app/src/main/java/com/sheepskip/app/ui/pages/RuleTestDialogs.kt` | 241 | 快捷测试多选快照瀑布流弹窗 + 结果弹窗 |
+| `app/src/test/java/com/sheepskip/app/customrule/CustomRuleBuilderTest.kt` | 599 | 编译/校验/动作语义/选择器增强/条件覆盖/范围确认/导出往返/模糊文本/导出规则 Activity 限定/手动多 Activity/desc 模糊字段/宽高判断单测（23 项） |
+| `app/src/test/java/com/sheepskip/app/customrule/CustomRuleDraftStoreTest.kt` | 43 | 草稿存储单测 |
+| `app/src/test/java/com/sheepskip/app/customrule/SnapshotHitPickerTest.kt` | 57 | 命中排序单测 |
+| `app/src/test/java/com/sheepskip/app/customrule/RuleQuickTestTest.kt` | 207 | 快捷测试引擎单测（6 项，含 desc/text 模糊按身份属性与宽高动态条件匹配） |
+| `app/src/test/java/com/sheepskip/app/engine/SubscriptionConcurrentRefreshTest.kt` | 57 | 订阅 10 秒硬截止与多源并发下载单测（2 项） |
+| `docs/CUSTOM_RULE_BUILDER.md` + `docs/MODIFICATIONS.md` + `docs/reapply/custom-modifications.patch` | — | 功能说明 / 本总文档 / 基线补丁 |
+
+### 4.2 修改（13 个文件）
+
+| 文件 | 改动位置/内容 |
+|---|---|
+| `app/src/main/java/com/sheepskip/app/MainActivity.kt` | 状态（约 449-452）、重置（477-478）、BackHandler（524-528）、`readDirectMarkDestination` 读取 `highlight_snapshot` extra → `pendingHighlight`、`extraPage == 14` 分支（约 718-731）、学习页 `onCreateCustomRule`（约 743-748）、`CustomRulesPage` 回调（约 749-760）、`mainPage` 排除（约 823） |
+| `app/src/main/java/com/sheepskip/app/SkipService.kt` | 删除 `signatureRejected` 字段与 `onServiceConnected` 签名闸门；`dispatchAccessibilityEvent` 去掉 `signatureRejected` 诊断分支与提前 return |
+| `app/src/main/java/com/sheepskip/app/ai/DirectMarkOverlay.kt` | `capture()` 学习完成分支：完成 Toast + 写 `pendingHighlight` + Intent 附带 `highlight_snapshot` extra 拉回 MainActivity（不含 `open_learning_snapshot`） |
+| `app/src/main/java/com/sheepskip/app/data/Store.kt` | 新增 imports；`customRuleDrafts/deleteCustomRuleDraft/nextCustomRuleName/saveCustomRuleV2`（591-699） |
+| `app/src/main/java/com/sheepskip/app/engine/GkdRuleDocument.kt` | learnedTap 对所有来源解析（66）、`toastOnMatch` 解析（70）与 `withMetadata` 回写（264）、`customBuilder`（416）、`changeCustom` 对 builder 规则保护（435-436） |
+| `app/src/main/java/com/sheepskip/app/engine/LearningSnapshotStore.kt` | companion 新增 `pendingHighlight: MutableStateFlow<Long?>` 一次性点亮信号 |
+| `app/src/main/java/com/sheepskip/app/engine/RuleModels.kt` | `Rule` 末尾新增 `toastOnMatch: Boolean = false`（510） |
+| `app/src/main/java/com/sheepskip/app/engine/RuleEngine.kt` | 无障碍路径 `completed` 成功分支 `post {}` 内按 `rule.toastOnMatch` 弹 Toast 显示规则名（229） |
+| `app/src/main/java/com/sheepskip/app/priv/AutomationRuntime.kt` | 自动化路径 `completed` 回调 `handler.post {}` 内按 `rule.toastOnMatch` 弹 Toast（453） |
+| `app/src/main/java/com/sheepskip/app/ui/pages/CustomRulesPage.kt` | 草稿加载/合并/展示/删除（71-88、143-172、217+）、`onEditBuilder/onEditDraft`、编辑分流 |
+| `app/src/main/java/com/sheepskip/app/ui/pages/RulesPage.kt` | 新增 `onCreateCustomRule` 参数（86）、创建按钮（约 433-435）、移除成功 Toast（421-425） |
+| `app/src/main/java/com/sheepskip/app/ui/pages/SavedLearningControls.kt` | `LearningCard` 高亮参数与柔光泛光 Canvas；`SavedLearningControls` 由 `pendingHighlight` + RESUMED 状态驱动 Animatable（3×500ms），其它进入不触发；新增所需 imports |
+| `app/src/test/java/com/sheepskip/app/SettingsLayoutTest.kt` | 两处断言更新（见 3.7） |
+
+---
+
+## 5. 复现与构建
+
+### 5.1 工具链（来自仓库构建脚本）
+
+- Gradle Wrapper：9.9.1（`gradle/wrapper/gradle-wrapper.properties`）
+- Android Gradle Plugin：9.4.1；Kotlin（compose/serialization 插件）：2.4.21（`build.gradle.kts:23-25`）
+- `compileSdk = 37`、`minSdk = 24`、`targetSdk = 37`（`app/build.gradle.kts`）
+- JDK：README 要求 JDK 17；本次实测使用 Android Studio 自带 JBR（OpenJDK 25.0.3）构建/单测通过。
+- 需要 Android SDK Platform 37 已安装（`platforms/android-37.0`）。
+
+### 5.2 本地配置注意事项（Windows）
+
+1. `local.properties` 必须用**正斜杠**写 SDK 路径，`.properties` 会把 `\` 当转义，写成 `C:\Users\...` 会被 AGP 判为非法路径（`IOException: Invalid file path`）：
+   ```
+   sdk.dir=C:/Users/<you>/AppData/Local/Android/Sdk
+   ```
+2. 建议关闭行尾自动转换：`git config core.autocrlf false`。项目单测（如 `ReleaseNotesTest`）对文本文件做 SHA-256 字节比对，CRLF 检出会导致断言失败。若已用 CRLF 检出，在干净工作区执行 `git rm -r --cached . && git reset --hard`（会丢弃未提交修改，先备份/提交）。
+
+### 5.3 应用补丁
+
+```bash
+git clone https://github.com/Daoqingjun/SheepSkip.git
+cd SheepSkip
+git checkout 6cc0f13
+git apply --check <path>/custom-modifications.patch   # 先检查
+git apply <path>/custom-modifications.patch
+```
+
+补丁位于本仓库 `docs/reapply/custom-modifications.patch`（由当前工作区相对 `6cc0f13` 生成，包含全部新增文件与修改）。
+
+### 5.4 构建与测试命令
+
+```bash
+# Windows
+set JAVA_HOME=C:\Program Files\Android\Android Studio\jbr
+set PATH=%JAVA_HOME%\bin;%PATH%
+
+gradlew.bat :app:assembleDebug --no-daemon
+gradlew.bat :app:testDebugUnitTest --no-daemon
+
+# 仅本次新增/受影响用例
+gradlew.bat :app:testDebugUnitTest --tests com.sheepskip.app.customrule.CustomRuleBuilderTest --tests com.sheepskip.app.customrule.CustomRuleDraftStoreTest --tests com.sheepskip.app.customrule.SnapshotHitPickerTest --tests com.sheepskip.app.SettingsLayoutTest --tests com.sheepskip.app.SnapshotLearningEntryTest --no-daemon
+```
+
+产物：`app/build/outputs/apk/debug/app-debug.apk`（本次构建约 39.2 MB）。
+
+### 5.5 本次验证基线（2026-12-29）
+
+- 新增/修改专项用例：`CustomRuleBuilderTest` 23/23、`SnapshotPagerTest` 1/1、`TopActivityProbeTest` 2/2、`SubscriptionConcurrentRefreshTest` 2/2、`ForegroundUpdateChecksTest` 14/14、`RuleQuickTestTest` 6/6、`CustomRuleDraftStoreTest` 2/2、`SnapshotHitPickerTest` 4/4、`SnapshotLearningTest` 119/119、`SettingsLayoutTest` 61/61、`SnapshotLearningEntryTest` 全部通过。
+- 全量 `:app:testDebugUnitTest`（最终改动后运行）：1512 项，1 失败（5 跳过）——唯一失败为 `UpdateNetworkTest.manifestReadsRedirectedBodyAndRejectsHttpErrorsAndOversizedPayloads`，为本地 JDK 25 内置 HttpServer 行为差异导致（修复前基线同样失败，与本次改动无关；未在 JDK 17 下复测）。
+- `:app:assembleDebug`：BUILD SUCCESSFUL（最终构建 2026-12-29 17:21:49，APK 约 41.89 MB）。
+
+---
+
+## 6. 已知限制与待真机验证
+
+1. **真机运行未验证**：当前环境无 Android 设备。以下仅通过编译/解析/目录构建测试，需在设备上实测：
+   - `[parent=null]` 根锚点在真实窗口作为 `matches` 末位目标触发坐标点击/返回；
+   - `position` 表达式 `width * fx` / `height * fy` 在根节点上的落点；
+   - `excludeAllMatches` 在现网执行器中对整树命中的否决（不存在条件）、范围/宽高属性块在真实节点上的匹配；
+   - `learnedTap` 对 USER 规则在 `TapContext` 路径的生效；坐标点击/返回与左滑等正常；
+   - 快照学习完成后回到应用与 3 秒呼吸高亮的实际动画效果与触发时机。
+2. **像素类条件**（范围/宽高）按快照像素编译，依赖快照来自当前设备；跨设备导入规格后可能因分辨率/密度不同失配（坐标点击已归一化不受影响）。
+3. **草稿不参与备份导出**：`RuleBackup` 导出本机规则，`custom_rule_drafts.json` 为独立本机文件，重装/清数据丢失；草稿文件损坏时按空列表处理。
+4. **草稿不显示启用开关**，内容完整保存自动启用；编辑完整规则改为不完整保存会移除原规则。
+5. 若官方基线更新后 `UpdateNetworkTest` 仍失败，请以相同环境对照确认是否为环境问题。
+
+---
+
+## 7. 官方版本更新后再次应用修改
+
+### 7.1 推荐方式
+
+- 在自有 fork 中保留一条长期分支，提交记录建议按 R1–R7 分提交或单个提交均可；每次同步官方：
+  ```bash
+  git fetch upstream
+  git checkout -b sync/upstream-2.6.x upstream/main
+  git apply --3way docs/reapply/custom-modifications.patch
+  # 解决冲突后构建 + 跑 5.4 的测试命令
+  ```
+- 也可用补丁文件：`git apply --check docs/reapply/custom-modifications.patch`，冲突时 `--3way` 或手工按第 2/3 节语义移植。
+- 每次重新同步后，用 `git add -N <新文件> && git diff > docs/reapply/custom-modifications.patch && git reset` 重新生成补丁（避免 `git add -N` 时包含补丁自身）。
+
+### 7.2 冲突高风险文件与保留要点
+
+| 文件 | 需要保留/核对的行为 |
+|---|---|
+| `MainActivity.kt` | 新增 4 个规则编辑状态 + `customListPkg` 选中包状态及所有复位点；`readDirectMarkDestination` 读取 `highlight_snapshot` extra 写入 `LearningSnapshotStore.pendingHighlight`；`extraPage == 14` 优先级最高；`CustomRulesPage` 的 `onEditBuilder/onEditDraft`、学习页 `onCreateCustomRule`、`selectedPkg = customListPkg / onSelectPkg`；`RuleCreatorPage` 的 `onPersisted` 仅更新编辑身份而不关闭页面（保存后停留，退出只走 `onBack`）；`mainPage` 排除 `showRuleCreator`；**不要**恢复由 `open_learning_snapshot` 自动进入选点页（当前无发送方） |
+| `Store.kt` | 新方法完整存在；`saveCustomRuleV2` 的「完整→编译启用 / 不完整→移除旧规则+写草稿」分支；锁内只做本地事务、repo reload 在锁外；保留 `localRulesLock` 用法 |
+| `GkdRuleDocument.kt` | `learnedTap` 对所有来源解析；`toastOnMatch` 解析与 `withMetadata` 回写；`customBuilder`；`changeCustom` 仅拦截 `edit != null` 的 builder 规则（删除必须放行）；`withMetadata` 保留未知元数据键 |
+| `RulesPage.kt` | `onCreateCustomRule` 参数与按钮；快照学习成功 Toast 已移除，失败与门禁提示保留 |
+| `CustomRulesPage.kt` | 草稿分组/显示/删除；编辑按 `customBuilder` 分流；`onEditBuilder/onEditDraft` 回调；选中包状态改为受控 `selectedPkg` + `onSelectPkg`（由 MainActivity.customListPkg 保存，返回后恢复应用规则页）；R20 导入/导出按钮与弹窗（全选/按应用勾选导出为 GKD 兼容 JSON；导入 SAF 读取 + `parseBackup` + `importNativeRules` 合并） |
+| `CustomRuleTransfer.kt` | R20 新增：`buildExport(models)` 通过 `GkdRuleDocument.fromModels` 输出 GKD 兼容订阅 JSON，保留 `_sheepskip` 元数据 |
+| `RuleCreatorPage.kt` | 「规则描述」保留「命中时 Toast 提示」开关（`spec.toastOnMatch`）与持久化范围确认 `spec.scopeConfirmed`；保存生效不再弹「规则已生效」Toast，仅草稿保存提示；保存仍走 `Store.saveCustomRuleV2`；保存成功后不退出，`onPersisted` 同步编辑身份并回填 `outcome.spec`，仅返回退出；草稿补全保存/规则查不到时用 `RuleCreatorHandoff` 兜底并自动切换或重载重试；最终操作 8 动作芯片（点击自定义坐标 / 节点点击 / 中心点点击 / 长按自定义坐标 / 节点长按 / 中心点长按 / 返回 / 滑动拖线），按动作切换设置按钮与摘要；`SWIPE` 走拖线选点；节点类动作走元素选点；`CLICK/LONG_CLICK` 走坐标点选；触摸方式仅点击 / 中心点点击 / 旧版元素点击显示 |
+| `CustomRuleSpec.kt` / `CustomRuleCompiler.kt` | `toastOnMatch`、`scopeConfirmed`、`ElementRule.selectorOverride`、`FinalAction.swipeStart/swipeEnd`、`ActionConfig.swipeDirection/swipeDurationMs`；`ActionType` 8 动作 + `LEGACY_CLICK` 兼容 + `@SerialName` 旧名（ELEMENT_CLICK→LEGACY_CLICK、CENTER_CLICK→CLICK_CENTER、COORDINATE_CLICK→CLICK）；点击/长按=根锚点+position 的 clickCenter/longClickCenter；中心点点击/长按=目标元素无 position；节点动作=clickNode/longClickNode；滑动=根锚点+两点屏幕比例 swipeArg；`effectiveSelector` 手动条件优先；`validate` 校验未确认的范围匹配 |
+| `RuleCreatorElements.kt` / `ElementSelectorBuilder.kt` | 每条元素规则底部可编辑「匹配条件（GKD 选择器，可编辑）」文本框 +「恢复自动」；切换匹配方式/比较/数值/范围时清除 `selectorOverride`；`effectiveSelector` 统一供编译/校验/快捷测试使用；`identity(node,pkg,tree)` 对类名回退/重复标识追加框体尺寸 `[width=W && height=H]` + 目标层级 `[depth=D]`，仍重复追加 `[index=I]`、`[left=L && top=T]`，强唯一标识保持精简 |
+| `RuleModels.kt` | `Rule.toastOnMatch: Boolean = false` 必须保留（新字段加在构造末尾，默认值兼容旧调用） |
+| `RuleEngine.kt` / `AutomationRuntime.kt` | `completed` 成功分支按 `rule.toastOnMatch` 弹 Toast 显示规则名；保持 `RuleEngine.kt` 回调 `post {}`、`AutomationRuntime.kt` 回调 `handler.post {}` 的线程语义 |
+| `RuleQuickTest.kt` / `RuleTestDialogs.kt` | 快捷测试引擎只读匹配元素条件（不触碰 `spec.action`）；多选瀑布流弹窗/结果弹窗；`SnapshotThumbCard` 改为 internal 并带 `selected` 参数；`formatSnapshotTime` 改 internal |
+| `engine/LearningSnapshotStore.kt` | companion 保留 `pendingHighlight` 一次性信号；`revision/notice/openSnapshot` 原行为不变 |
+| `SavedLearningControls.kt` | 仅由 `pendingHighlight` + RESUMED + 列表包含该快照触发 3×500ms 呼吸泛光，其它进入不触发；`LearningCard` 的 `latest/highlight` 与 `LSCard(padding = 0.dp)` 原结构（`SettingsLayoutTest` 断言依赖）；视觉为多层柔光泛光（非实心边框） |
+| `DirectMarkOverlay.kt` | 学习完成分支：Toast + 写 `pendingHighlight` + Intent 带 `highlight_snapshot`（不带 `open_learning_snapshot`）拉起 MainActivity；其它分支（连续录制/AI 标记）的 startActivity 不动 |
+| `SkipService.kt` | 官方签名闸门与 `signatureRejected` 必须保持移除；不要影响 `Toast` import 与其它用例 |
+| `SettingsLayoutTest.kt` | 两处断言需与新行为一致（无 `signature_rejected` 诊断、无 `open_learning_snapshot` 自动打开） |
+
+### 7.3 回归验证清单
+
+1. 运行 5.4 中专项测试 + 全量单测（除已知环境用例外应全绿）。
+2. `assembleDebug` 成功，生成 APK。
+3. 真机/模拟器：
+   - 自定义规则页可见「创建自定义规则」；新页面三区域正常；快照瀑布流/选点（小元素可选）、范围拖拽、坐标点选可用；
+   - 新建默认名称「自定义规则1…」；不完整保存为草稿且无开关不能启动；补全后保存可启用运行；将完整规则改不完整保存后原规则停止执行；
+   - 开启快照学习无 Toast；抓快照后提示「快照已保存」并回到羊跳跳学习页（不进入点选页）；最新一条呼吸高亮约 3 秒并显示「最新」；
+   - 自签名 APK 无障碍服务正常启用，无「不是官方发布」提示；
+   - 支付页/验证码页仍被动作守卫拦截。

@@ -47,6 +47,7 @@
 | R35 | 修正主引擎特权同步：主引擎使用真实顶层 Activity（topResumedActivity），显示仍用聚焦窗口类；修复探测结果被事件时间戳误丢弃 | `SkipService.requestPrivilegedActivityProbe()` 分别缓存 `privilegedPage`（显示：聚焦窗口类优先）与 `privilegedResumed`（主引擎：`topResumedActivity`，无则仅接受 Activity/Fragment 结尾的 focused 类）；`applyPrivilegedActivity` 只传 resumed Activity，避免悬浮层/底部弹窗的 Dialog 类覆盖主引擎 `topActivity` 导致限定 MainActivity 的订阅规则失配；`enqueueNativeEvent` activity lambda 增加 `freshPrivilegedResumed(pkg)` 优先兜底；探测结果不再因同包普通事件更新 `displayPageAt` 而被丢弃，仅在探测期间已切到其他应用（`displayPagePkg != top.pkg`）时丢弃旧包结果 |
 | R36 | 撤回 R34/R35 的主引擎特权同步，恢复到 R33 成功版本（悬浮层聚焦窗口类识别正常） | 删除 `RuleEngine.applyPrivilegedActivity`、`GkdExecutionHost.confirmPrivilegedPage`、`GkdExecutionInput.externalActivity`、`ForegroundWindowTracker.updateCurrentActivity`、`SkipService.freshPrivilegedResumed/privilegedResumed` 及对应单测；`SkipService` 探测线程恢复 `now >= displayPageAt` 条件且不再向主引擎推特权结果；`enqueueNativeEvent` activity lambda 恢复 `displayEventPage(pkg, cls) ?: resolveWindowActivity(pkg)?.second`（悬浮层 Dialog 类在显示与主引擎事件 Activity 中重新生效）。R34/R35 仅作为历史记录保留 |
 | R37 | 悬浮层识别再次修复：保留 R33 解析路径，修正特权探测结果被同包/系统事件误丢弃 | `SkipService.requestPrivilegedActivityProbe()` 的接受条件由 `now >= displayPageAt` 改为 `!switchedAway`：只有探测期间确实切到另一个真实应用（显示包不是本应用、systemui、桌面 home 包）才丢弃；本应用悬浮条/系统 UI/桌面事件刷新缓存不再丢弃更准确的聚焦窗口类结果；新增 `homePackageName` 缓存。同时建立本地 git 分支与检查点提交 |
+| R38 | 悬浮层识别继续增强：从 `dumpsys activity top` 的 Active fragments 提取 DialogFragment/BottomSheetDialog 类 | `TopActivityProbe` 命令追加 `dumpsys activity top | grep -E 'Active fragments\|FragmentRecord\|Dialog\|BottomSheet' | head -n 30`；新增 `fragmentDialogClass(raw)` 提取非框架、以 `Dialog`/`BottomSheetDialog` 结尾的完整类名；`parse()` 中 focusedClass 若已是 Dialog 类优先，否则 fragment 提取到的 Dialog 类覆盖 `mCurrentFocus` 仍显示宿主 Activity 的情况；显示继续优先聚焦/弹窗类，主引擎事件 lambda 恢复 R33 顺序。新增单测覆盖焦点显示 MainActivity 时从 `Active fragments` 识别 `DesignLabMorePanelBottomSheetDialog` |
 
 **未改动**：`UpdateChecker` 对下载更新包的签名校验（提示「安装包签名不符」，与 R7 不是同一处）；手动「打开快照」入口；快照学习/录制主流程；旧自定义规则字段编辑逻辑（仅对 v2 构建规则加了互斥保护）。
 
@@ -208,6 +209,13 @@
 - 改为 `switchedAway = displayPageAt > now && displayPagePkg != null && displayPagePkg != top.pkg && displayPagePkg != packageName && displayPagePkg != "com.android.systemui" && displayPagePkg != homePackageName`：只有探测期间确实切到另一个真实应用才丢弃旧包结果；其余情况一律接受特权探测结果并写入 `privilegedPage` 与显示缓存。新增 `homePackageName`（懒加载桌面包名）。
 - 保留 R33 其他行为（显示与主引擎事件 lambda 均使用 `displayEventPage → resolveWindowActivity`，不再有 R34/R35 的主引擎强制同步）。
 - 本地 git：新建分支 `local/custom-modifications` 并提交当前完整修改（R1–R37），后续每轮修改单独提交，便于本地秒级回退。
+
+### 2.21 DialogFragment 类从 Active fragments 识别（R38）
+
+- 部分 ROM 在弹出 DialogFragment/BottomSheetDialog 时，`dumpsys window` 的 `mCurrentFocus` 仍显示宿主 Activity 类名，弹窗类只出现在 `dumpsys activity top` 的 `Active fragments` / `FragmentRecord` 中（MT 管理器展示的 `DesignLabMorePanelBottomSheetDialog` 即此类）。
+- `TopActivityProbe` 探测命令追加 `dumpsys activity top | grep -E 'Active fragments|FragmentRecord|Dialog|BottomSheet' | head -n 30`；`fragmentDialogClass(raw)` 从这些行提取非 android./androidx./com.android./com.google.android.、以 `Dialog` 或 `BottomSheetDialog` 结尾的完整类名；`parse()` 的 focusedClass 选择顺序：`mCurrentFocus` 已是 Dialog 类 → Active fragments 中的 Dialog 类 → `mCurrentFocus` 的宿主 Activity；`topResumedActivity` 继续作为 resumedClass。
+- 效果：显示层仍取聚焦/弹窗类（用户选择的 BottomSheetDialog 类优先），主引擎事件 Activity 沿 R33 顺序（`displayEventPage → resolveWindowActivity`），无 R34/R35 的主引擎强制覆盖。
+- 单测 `TopActivityProbeTest.dialogFragmentClassIsRecoveredFromActiveFragmentsWhenFocusShowsHostActivity` 验证 mCurrentFocus=MainActivity 时仍能识别 `DesignLabMorePanelBottomSheetDialog`，普通 `XxxFragment` 不被误判为 Dialog。
 
 ### 2.2 默认名称与草稿（R2）
 
@@ -615,6 +623,13 @@
 
 ---
 
+### 3.26 R38 实现细节
+
+- `priv/TopActivityProbe.kt`：COMMAND 增加 `dumpsys activity top` 过滤；新增 `qualifiedClass` 正则与 `fragmentDialogClass(raw)`；`parse()` 的 focusedClass 优先顺序调整；`TopActivityProbeTest` 新增 1 项（共 3 项）。全量 1513 项，唯一失败仍是既有 JDK 25 `UpdateNetworkTest` 环境用例；APK 40.41 MB（2026-12-29 17:25:56）。
+- 本轮改动已作为本地分支 `local/custom-modifications` 的第二个提交保存，便于回退。
+
+---
+
 ## 4. 涉及文件清单
 
 ### 4.1 新增（17 个源码/测试文件 + 3 个文档）
@@ -709,8 +724,8 @@ gradlew.bat :app:testDebugUnitTest --tests com.sheepskip.app.customrule.CustomRu
 ### 5.5 本次验证基线（2026-12-29）
 
 - 新增/修改专项用例：`CustomRuleBuilderTest` 23/23、`SnapshotPagerTest` 1/1、`TopActivityProbeTest` 2/2、`SubscriptionConcurrentRefreshTest` 2/2、`ForegroundUpdateChecksTest` 14/14、`RuleQuickTestTest` 6/6、`CustomRuleDraftStoreTest` 2/2、`SnapshotHitPickerTest` 4/4、`SnapshotLearningTest` 119/119、`SettingsLayoutTest` 61/61、`SnapshotLearningEntryTest` 全部通过。
-- 全量 `:app:testDebugUnitTest`（最终改动后运行）：1512 项，1 失败（5 跳过）——唯一失败为 `UpdateNetworkTest.manifestReadsRedirectedBodyAndRejectsHttpErrorsAndOversizedPayloads`，为本地 JDK 25 内置 HttpServer 行为差异导致（修复前基线同样失败，与本次改动无关；未在 JDK 17 下复测）。
-- `:app:assembleDebug`：BUILD SUCCESSFUL（最终构建 2026-12-29 17:21:49，APK 约 41.89 MB）。
+- 全量 `:app:testDebugUnitTest`（最终改动后运行）：1513 项，1 失败（5 跳过）——唯一失败为 `UpdateNetworkTest.manifestReadsRedirectedBodyAndRejectsHttpErrorsAndOversizedPayloads`，为本地 JDK 25 内置 HttpServer 行为差异导致（修复前基线同样失败，与本次改动无关；未在 JDK 17 下复测）。
+- `:app:assembleDebug`：BUILD SUCCESSFUL（最终构建 2026-12-29 17:25:56，APK 约 40.41 MB）。
 
 ---
 

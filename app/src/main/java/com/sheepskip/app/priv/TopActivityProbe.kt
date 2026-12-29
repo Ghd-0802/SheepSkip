@@ -13,9 +13,11 @@ import android.os.SystemClock
 internal object TopActivityProbe {
     private const val COMMAND =
         "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' ; " +
-            "dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | head -n 2"
+            "dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | head -n 2 ; " +
+            "dumpsys activity top | grep -E 'Active fragments|FragmentRecord|Dialog|BottomSheet' | head -n 30"
     private val windowToken = Regex("""Window\{[^}]*?\s+u\d+\s+([A-Za-z0-9_.]+)/([A-Za-z0-9_.$]+)""")
     private val recordToken = Regex("""ActivityRecord\{[^}]*?\s+u\d+\s+([A-Za-z0-9_.]+)/([A-Za-z0-9_.$]+)""")
+    private val qualifiedClass = Regex("""([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)""")
 
     data class Top(val pkg: String, val focusedClass: String?, val resumedClass: String?)
 
@@ -64,9 +66,32 @@ internal object TopActivityProbe {
             }
         }
         val pkg = focusedPkg ?: resumedPkg ?: focusedAppPkg ?: return null
-        val focused = focusedClass?.takeIf { focusedPkg == pkg }
+        val dialogFragment = fragmentDialogClass(text)
+        // 底部弹窗常是 DialogFragment：部分 ROM 的 mCurrentFocus 仍显示宿主 Activity，
+        // 真正的弹窗类只出现在 dumpsys activity top 的 Active fragments / FragmentRecord 里。
+        val focused = when {
+            focusedClass != null && focusedClass.endsWith("Dialog") -> focusedClass
+            dialogFragment != null -> dialogFragment
+            else -> focusedClass?.takeIf { focusedPkg == pkg }
+        }
         val resumed = (resumedClass?.takeIf { resumedPkg == pkg })
             ?: focusedAppClass?.takeIf { focusedAppPkg == pkg }
         return Top(pkg, focused, resumed)
+    }
+
+    /** 从 dumpsys activity top 的 fragment 列表提取当前 Dialog/BottomSheetDialog 类名（排除系统框架类）。 */
+    internal fun fragmentDialogClass(raw: String): String? {
+        for (line in raw.lineSequence()) {
+            val trimmed = line.trim()
+            if (!(trimmed.contains("FragmentRecord") || trimmed.contains("Active fragments") ||
+                    trimmed.contains("Dialog") || trimmed.contains("BottomSheet"))) continue
+            for (match in qualifiedClass.findAll(trimmed)) {
+                val name = match.groupValues[1]
+                if (name.startsWith("android.") || name.startsWith("androidx.") ||
+                    name.startsWith("com.android.") || name.startsWith("com.google.android.")) continue
+                if (name.endsWith("Dialog") || name.endsWith("BottomSheetDialog")) return name
+            }
+        }
+        return null
     }
 }

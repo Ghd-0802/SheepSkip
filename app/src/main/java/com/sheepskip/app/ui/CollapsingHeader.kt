@@ -67,7 +67,9 @@ internal fun CollapsingTitle(
     source: HazeState,
     subpage: Boolean = false,
     hasTrailing: Boolean = false,
-    pinnedHeight: Dp = 0.dp
+    pinnedHeight: Dp = 0.dp,
+    /** 重交互页面（如规则编辑器）可关闭标题毛玻璃，避免滚动时每帧重模糊造成掉帧。 */
+    enableBlur: Boolean = true,
 ) {
     val c = ls
     val scope = rememberCoroutineScope()
@@ -78,7 +80,7 @@ internal fun CollapsingTitle(
     val line = headerLineHeight
     val expandedTop = if (subpage) bar + 4.dp else LsSpace.statusGlass + 8.dp
     val travel = expandedTop + line / 2 - bar / 2
-    val blur = UiCompatibility.blurEnabled(android.os.Build.VERSION.SDK_INT, LocalBlurEnabled.current)
+    val blur = enableBlur && UiCompatibility.blurEnabled(android.os.Build.VERSION.SDK_INT, LocalBlurEnabled.current)
     // 吸顶后，完整模糊一直延伸到计数下沿；仅最后一小段留白露出清晰列表。
     val hasPinned = pinnedHeight > 0.dp
     val tail = if (hasPinned) 16.dp else 10.dp
@@ -142,6 +144,7 @@ internal fun SubpageHeader(
     state: ScrollableState,
     modifier: Modifier = Modifier,
     backEnabled: Boolean = true,
+    glassBlur: Boolean = true,
     trailing: (@Composable () -> Unit)? = null,
     content: @Composable (top: Dp) -> Unit
 ) {
@@ -151,8 +154,10 @@ internal fun SubpageHeader(
     val bar = compactBarHeight
     val top = inset + bar + 4.dp + headerLineHeight
     Box(modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize().compatHazeSource(source).background(c.background)) { content(top) }
-        CollapsingTitle(title, state, source, subpage = true, hasTrailing = trailing != null)
+        Box(Modifier.fillMaxSize().then(if (glassBlur) Modifier.compatHazeSource(source) else Modifier)
+            .background(c.background)) { content(top) }
+        CollapsingTitle(title, state, source, subpage = true, hasTrailing = trailing != null,
+            enableBlur = glassBlur)
         Row(Modifier.fillMaxWidth().padding(top = inset, start = LsSpace.page, end = LsSpace.page).height(bar),
             verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(40.dp).clip(CircleShape).background(c.card).lsEdge(CircleShape)

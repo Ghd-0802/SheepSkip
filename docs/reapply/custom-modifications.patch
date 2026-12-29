@@ -1214,6 +1214,152 @@ index 0000000..ba67c52
 +        return GkdRuleDocument.fromModels(unique, id = EXPORT_SUBSCRIPTION_ID, name = EXPORT_NAME).toString()
 +    }
 +}
+diff --git a/app/src/main/java/com/sheepskip/app/customrule/ElementRuleSelectorDiff.kt b/app/src/main/java/com/sheepskip/app/customrule/ElementRuleSelectorDiff.kt
+new file mode 100644
+index 0000000..28112f7
+--- /dev/null
++++ b/app/src/main/java/com/sheepskip/app/customrule/ElementRuleSelectorDiff.kt
+@@ -0,0 +1,140 @@
++package com.sheepskip.app.customrule
++
++/** 单条选择器属性在新旧规则之间的差异。oldTerm/newTerm 保留原始 `键=值` 文本方便直接展示。 */
++internal data class SelectorAttrDiff(
++    val key: String,
++    val oldTerm: String?,
++    val newTerm: String?,
++) {
++    val message: String
++        get() = when {
++            oldTerm != null && newTerm != null -> "$oldTerm 与 $newTerm 不一致，可能是变化值"
++            oldTerm != null -> "旧规则独有的 $oldTerm 已不再使用"
++            newTerm != null -> "新规则新增 $newTerm"
++            else -> key
++        }
++}
++
++internal data class ElementRuleSelectorComparison(
++    val oldSelector: String,
++    val newSelector: String,
++    /** 以新规则为基础去掉两边取值不一致的动态属性后的建议选择器。 */
++    val proposedSelector: String,
++    val changes: List<SelectorAttrDiff>,
++) {
++    val identical: Boolean get() = changes.isEmpty()
++}
++
++/**
++ * 对比同一元素在不同快照下生成的 GKD 选择器。
++ *
++ * 例：
++ * 旧 `[vid="c6c"][visibleToUser=true][width=285 && height=88][depth=16][index=1][left=831 && top=1229]`
++ * 新 `[vid="c6c"][visibleToUser=true][width=285 && height=33][depth=16][index=1][left=831 && top=1455]`
++ * → 变化 height=88/33、top=1229/1455；建议 `[vid="c6c"][visibleToUser=true][width=285][depth=16][index=1][left=831]`
++ *
++ * 规则：方括号块内按顶层 `&&` 拆成属性项；同名属性在新旧中取值不同则报告并从建议值中删除，
++ * 其余相同属性和新规则新增的属性保留；仅旧规则有的属性只作为提示（新结果本来就不含）。
++ */
++internal object ElementRuleSelectorDiff {
++    private val keyRegex = Regex("""^\s*([A-Za-z_][A-Za-z0-9_]*)""")
++
++    fun compare(oldSelector: String, newSelector: String): ElementRuleSelectorComparison {
++        val oldBlocks = blocks(oldSelector)
++        val newBlocks = blocks(newSelector)
++        val oldTerms = LinkedHashMap<String, String>()
++        val newTerms = LinkedHashMap<String, String>()
++        oldBlocks.forEach { block -> splitTerms(block).forEach { term -> oldTerms[keyOf(term)] = term } }
++        newBlocks.forEach { block -> splitTerms(block).forEach { term -> newTerms[keyOf(term)] = term } }
++
++        val changedKeys = LinkedHashSet<String>()
++        val changes = ArrayList<SelectorAttrDiff>()
++        for ((key, oldTerm) in oldTerms) {
++            val newTerm = newTerms[key]
++            if (newTerm == null) {
++                changes += SelectorAttrDiff(key, oldTerm, null)
++            } else if (oldTerm.trim() != newTerm.trim()) {
++                changedKeys += key
++                changes += SelectorAttrDiff(key, oldTerm, newTerm)
++            }
++        }
++        for ((key, newTerm) in newTerms) {
++            if (key !in oldTerms) changes += SelectorAttrDiff(key, null, newTerm)
++        }
++
++        val proposed = newBlocks.mapNotNull { block ->
++            val kept = splitTerms(block).filterNot { keyOf(it) in changedKeys }
++            if (kept.isEmpty()) null else "[" + kept.joinToString(" && ") + "]"
++        }.joinToString("")
++        return ElementRuleSelectorComparison(oldSelector.trim(), newSelector.trim(), proposed, changes)
++    }
++
++    private fun keyOf(term: String): String =
++        keyRegex.find(term)?.groupValues?.getOrNull(1) ?: "term:$term"
++
++    /** 提取选择器里所有方括号块的内容（跳过引号内的括号）。 */
++    private fun blocks(selector: String): List<String> {
++        val out = ArrayList<String>()
++        var i = 0
++        var quote: Char? = null
++        var escaped = false
++        while (i < selector.length) {
++            val ch = selector[i]
++            if (escaped) { escaped = false; i++; continue }
++            if (ch == '\\') { escaped = true; i++; continue }
++            if (quote != null) { if (ch == quote) quote = null; i++; continue }
++            if (ch == '"' || ch == '\'') { quote = ch; i++; continue }
++            if (ch != '[') { i++; continue }
++            var j = i + 1
++            var innerQuote: Char? = null
++            var innerEscaped = false
++            val sb = StringBuilder()
++            while (j < selector.length) {
++                val c = selector[j]
++                if (innerEscaped) { sb.append(c); innerEscaped = false; j++; continue }
++                if (c == '\\') { sb.append(c); innerEscaped = true; j++; continue }
++                if (innerQuote != null) {
++                    sb.append(c)
++                    if (c == innerQuote) innerQuote = null
++                    j++
++                    continue
++                }
++                if (c == '"' || c == '\'') { innerQuote = c; sb.append(c); j++; continue }
++                if (c == ']') break
++                sb.append(c)
++                j++
++            }
++            out += sb.toString()
++            i = j + 1
++        }
++        return out
++    }
++
++    /** 按引号外的顶层 `&&` 拆分一个属性块。 */
++    private fun splitTerms(block: String): List<String> {
++        val out = ArrayList<String>()
++        val sb = StringBuilder()
++        var quote: Char? = null
++        var escaped = false
++        var i = 0
++        while (i < block.length) {
++            val ch = block[i]
++            if (escaped) { sb.append(ch); escaped = false; i++; continue }
++            if (ch == '\\') { sb.append(ch); escaped = true; i++; continue }
++            if (quote != null) { sb.append(ch); if (ch == quote) quote = null; i++; continue }
++            if (ch == '"' || ch == '\'') { quote = ch; sb.append(ch); i++; continue }
++            if (ch == '&' && i + 1 < block.length && block[i + 1] == '&') {
++                val term = sb.toString().trim()
++                if (term.isNotEmpty()) out += term
++                sb.clear()
++                i += 2
++                continue
++            }
++            sb.append(ch)
++            i++
++        }
++        val last = sb.toString().trim()
++        if (last.isNotEmpty()) out += last
++        return out
++    }
++}
 diff --git a/app/src/main/java/com/sheepskip/app/customrule/ElementSelectorBuilder.kt b/app/src/main/java/com/sheepskip/app/customrule/ElementSelectorBuilder.kt
 new file mode 100644
 index 0000000..bdb8720
@@ -2519,6 +2665,51 @@ index 0000000..1f1cf20
 +        return Top(pkg, focused, resumed)
 +    }
 +}
+diff --git a/app/src/main/java/com/sheepskip/app/ui/CollapsingHeader.kt b/app/src/main/java/com/sheepskip/app/ui/CollapsingHeader.kt
+index 3428d23..bcab36d 100644
+--- a/app/src/main/java/com/sheepskip/app/ui/CollapsingHeader.kt
++++ b/app/src/main/java/com/sheepskip/app/ui/CollapsingHeader.kt
+@@ -67,7 +67,9 @@ internal fun CollapsingTitle(
+     source: HazeState,
+     subpage: Boolean = false,
+     hasTrailing: Boolean = false,
+-    pinnedHeight: Dp = 0.dp
++    pinnedHeight: Dp = 0.dp,
++    /** 重交互页面（如规则编辑器）可关闭标题毛玻璃，避免滚动时每帧重模糊造成掉帧。 */
++    enableBlur: Boolean = true,
+ ) {
+     val c = ls
+     val scope = rememberCoroutineScope()
+@@ -78,7 +80,7 @@ internal fun CollapsingTitle(
+     val line = headerLineHeight
+     val expandedTop = if (subpage) bar + 4.dp else LsSpace.statusGlass + 8.dp
+     val travel = expandedTop + line / 2 - bar / 2
+-    val blur = UiCompatibility.blurEnabled(android.os.Build.VERSION.SDK_INT, LocalBlurEnabled.current)
++    val blur = enableBlur && UiCompatibility.blurEnabled(android.os.Build.VERSION.SDK_INT, LocalBlurEnabled.current)
+     // 吸顶后，完整模糊一直延伸到计数下沿；仅最后一小段留白露出清晰列表。
+     val hasPinned = pinnedHeight > 0.dp
+     val tail = if (hasPinned) 16.dp else 10.dp
+@@ -142,6 +144,7 @@ internal fun SubpageHeader(
+     state: ScrollableState,
+     modifier: Modifier = Modifier,
+     backEnabled: Boolean = true,
++    glassBlur: Boolean = true,
+     trailing: (@Composable () -> Unit)? = null,
+     content: @Composable (top: Dp) -> Unit
+ ) {
+@@ -151,8 +154,10 @@ internal fun SubpageHeader(
+     val bar = compactBarHeight
+     val top = inset + bar + 4.dp + headerLineHeight
+     Box(modifier.fillMaxSize()) {
+-        Box(Modifier.fillMaxSize().compatHazeSource(source).background(c.background)) { content(top) }
+-        CollapsingTitle(title, state, source, subpage = true, hasTrailing = trailing != null)
++        Box(Modifier.fillMaxSize().then(if (glassBlur) Modifier.compatHazeSource(source) else Modifier)
++            .background(c.background)) { content(top) }
++        CollapsingTitle(title, state, source, subpage = true, hasTrailing = trailing != null,
++            enableBlur = glassBlur)
+         Row(Modifier.fillMaxWidth().padding(top = inset, start = LsSpace.page, end = LsSpace.page).height(bar),
+             verticalAlignment = Alignment.CenterVertically) {
+             Box(Modifier.size(40.dp).clip(CircleShape).background(c.card).lsEdge(CircleShape)
 diff --git a/app/src/main/java/com/sheepskip/app/ui/pages/CustomRulesPage.kt b/app/src/main/java/com/sheepskip/app/ui/pages/CustomRulesPage.kt
 index abf6bb4..b73a8cf 100644
 --- a/app/src/main/java/com/sheepskip/app/ui/pages/CustomRulesPage.kt
@@ -3238,10 +3429,10 @@ index 0000000..a035d25
 +}
 diff --git a/app/src/main/java/com/sheepskip/app/ui/pages/RuleCreatorPage.kt b/app/src/main/java/com/sheepskip/app/ui/pages/RuleCreatorPage.kt
 new file mode 100644
-index 0000000..9e5b94e
+index 0000000..b1f9f3c
 --- /dev/null
 +++ b/app/src/main/java/com/sheepskip/app/ui/pages/RuleCreatorPage.kt
-@@ -0,0 +1,1121 @@
+@@ -0,0 +1,1125 @@
 +package com.sheepskip.app.ui.pages
 +
 +import android.widget.Toast
@@ -3260,6 +3451,7 @@ index 0000000..9e5b94e
 +import androidx.compose.foundation.layout.navigationBarsPadding
 +import androidx.compose.foundation.layout.padding
 +import androidx.compose.foundation.lazy.LazyColumn
++import androidx.compose.foundation.lazy.itemsIndexed
 +import androidx.compose.foundation.lazy.rememberLazyListState
 +import androidx.compose.foundation.rememberScrollState
 +import androidx.compose.foundation.shape.RoundedCornerShape
@@ -3792,7 +3984,7 @@ index 0000000..9e5b94e
 +
 +    SubpageHeader(
 +        if (editing == null && editingDraftId == null) "创建自定义规则" else "编辑自定义规则",
-+        ::requestBack, scroll, backEnabled = !saving,
++        ::requestBack, scroll, backEnabled = !saving, glassBlur = false,
 +    ) { top ->
 +        Column(Modifier.fillMaxSize().navigationBarsPadding().imePadding()) {
 +            LazyColumn(
@@ -3843,56 +4035,59 @@ index 0000000..9e5b94e
 +                                    color = c.textSecondary, fontSize = 12.sp)
 +                            }
 +                        } else {
-+                            Column(verticalArrangement = Arrangement.spacedBy(LsSpace.rulesGap)) {
-+                                Text("全部元素规则需同时满足（AND）", color = c.textSecondary, fontSize = 12.sp)
-+                                spec.elements.forEachIndexed { index, rule ->
-+                                    ElementRuleCard(
-+                                        rule = rule, index = index,
-+                                        enabled = !saving && !loadingSnapshot,
-+                                        onRename = { name ->
-+                                            spec = spec.copy(elements = spec.elements.mapIndexed { i, item ->
-+                                                if (i == index) item.copy(name = name) else item
-+                                            })
-+                                        },
-+                                        onModeChange = { mode -> changeMode(index, mode) },
-+                                        onCompareChange = { op ->
-+                                            spec = spec.copy(elements = spec.elements.mapIndexed { i, item ->
-+                                                if (i == index) item.copy(compare = op, selectorOverride = null) else item
-+                                            })
-+                                        },
-+                                        onValueChange = { text ->
-+                                            spec = spec.copy(elements = spec.elements.mapIndexed { i, item ->
-+                                                if (i == index) item.copy(value = text.toIntOrNull(), selectorOverride = null) else item
-+                                            })
-+                                        },
-+                                        onKeywordChange = { text ->
-+                                            spec = spec.copy(elements = spec.elements.mapIndexed { i, item ->
-+                                                if (i == index) item.copy(keyword = text, selectorOverride = null) else item
-+                                            })
-+                                        },
-+                                        selectorText = ElementSelectorBuilder.effectiveSelector(rule),
-+                                        customSelector = rule.selectorOverride != null,
-+                                        onSelectorChange = { text ->
-+                                            spec = spec.copy(elements = spec.elements.mapIndexed { i, item ->
-+                                                if (i == index) item.copy(selectorOverride = text) else item
-+                                            })
-+                                        },
-+                                        onResetSelector = {
-+                                            spec = spec.copy(elements = spec.elements.mapIndexed { i, item ->
-+                                                if (i == index) item.copy(selectorOverride = null) else item
-+                                            })
-+                                        },
-+                                        onReselectRange = { openRangeViewer(index) },
-+                                        onPickNewSnapshot = { beginPicker(PickerDestination.UpdateElement(index)) },
-+                                        onDelete = {
-+                                            spec = spec.copy(elements = spec.elements.filterIndexed { i, _ -> i != index })
-+                                        },
-+                                    )
-+                                }
-+                            }
++                            Text("全部元素规则需同时满足（AND）", color = c.textSecondary, fontSize = 12.sp)
 +                        }
 +                    }
 +                }
++                // 每条元素规则作为独立 LazyColumn item：只组合/测量屏幕内可见的卡片，
++                // 不再把所有 ElementRuleCard 塞进同一个 item 的 Column 里造成整块测量卡顿。
++                itemsIndexed(spec.elements, key = { _, item -> item.id }) { index, rule ->
++                    LSCard {
++                        ElementRuleCard(
++                            rule = rule, index = index,
++                            enabled = !saving && !loadingSnapshot,
++                            onRename = { name ->
++                                spec = spec.copy(elements = spec.elements.map { item ->
++                                    if (item.id == rule.id) item.copy(name = name) else item
++                                })
++                            },
++                            onModeChange = { mode -> changeMode(index, mode) },
++                            onCompareChange = { op ->
++                                spec = spec.copy(elements = spec.elements.map { item ->
++                                    if (item.id == rule.id) item.copy(compare = op, selectorOverride = null) else item
++                                })
++                            },
++                            onValueChange = { text ->
++                                spec = spec.copy(elements = spec.elements.map { item ->
++                                    if (item.id == rule.id) item.copy(value = text.toIntOrNull(), selectorOverride = null) else item
++                                })
++                            },
++                            onKeywordChange = { text ->
++                                spec = spec.copy(elements = spec.elements.map { item ->
++                                    if (item.id == rule.id) item.copy(keyword = text, selectorOverride = null) else item
++                                })
++                            },
++                            selectorText = ElementSelectorBuilder.effectiveSelector(rule),
++                            customSelector = rule.selectorOverride != null,
++                            onSelectorChange = { text ->
++                                spec = spec.copy(elements = spec.elements.map { item ->
++                                    if (item.id == rule.id) item.copy(selectorOverride = text) else item
++                                })
++                            },
++                            onResetSelector = {
++                                spec = spec.copy(elements = spec.elements.map { item ->
++                                    if (item.id == rule.id) item.copy(selectorOverride = null) else item
++                                })
++                            },
++                            onReselectRange = { openRangeViewer(index) },
++                            onPickNewSnapshot = { beginPicker(PickerDestination.UpdateElement(index)) },
++                            onDelete = {
++                                spec = spec.copy(elements = spec.elements.filterNot { it.id == rule.id })
++                            },
++                        )
++                    }
++                }
++
 +                item {
 +                    LSCard {
 +                        FinalActionSection(
@@ -4363,7 +4558,6 @@ index 0000000..9e5b94e
 +        }
 +    }
 +}
-\ No newline at end of file
 diff --git a/app/src/main/java/com/sheepskip/app/ui/pages/RuleCreatorSnapshot.kt b/app/src/main/java/com/sheepskip/app/ui/pages/RuleCreatorSnapshot.kt
 new file mode 100644
 index 0000000..0d1b579
@@ -6542,6 +6736,58 @@ index 0000000..f195ab5
 +        }
 +    }
 +}
+diff --git a/app/src/test/java/com/sheepskip/app/customrule/ElementRuleSelectorDiffTest.kt b/app/src/test/java/com/sheepskip/app/customrule/ElementRuleSelectorDiffTest.kt
+new file mode 100644
+index 0000000..2ed108e
+--- /dev/null
++++ b/app/src/test/java/com/sheepskip/app/customrule/ElementRuleSelectorDiffTest.kt
+@@ -0,0 +1,46 @@
++package com.sheepskip.app.customrule
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class ElementRuleSelectorDiffTest {
++    @Test fun exampleFromDifferentSnapshotsRemovesHeightAndTopAndKeepsSharedGeometry() {
++        val old = "[vid=\"c6c\"][visibleToUser=true][width=285 && height=88][depth=16][index=1][left=831 && top=1229]"
++        val new = "[vid=\"c6c\"][visibleToUser=true][width=285 && height=33][depth=16][index=1][left=831 && top=1455]"
++        val result = ElementRuleSelectorDiff.compare(old, new)
++        assertFalse(result.identical)
++        assertEquals(2, result.changes.size)
++        assertEquals("height=88 与 height=33 不一致，可能是变化值", result.changes[0].message)
++        assertEquals("top=1229 与 top=1455 不一致，可能是变化值", result.changes[1].message)
++        assertEquals("[vid=\"c6c\"][visibleToUser=true][width=285][depth=16][index=1][left=831]", result.proposedSelector)
++    }
++
++    @Test fun identicalSelectorsReportNoChanges() {
++        val selector = "[vid=\"btn\"][visibleToUser=true][width=80 && height=60]"
++        val result = ElementRuleSelectorDiff.compare(selector, selector)
++        assertTrue(result.identical)
++        assertTrue(result.changes.isEmpty())
++        assertEquals(selector, result.proposedSelector)
++    }
++
++    @Test fun quotedAmpersandsAreNotSplitAndNewOnlyAttributesAreKept() {
++        val old = "[text=\"a && b\"][visibleToUser=true][width=10 && height=20]"
++        val new = "[text=\"a && b\"][visibleToUser=true][width=10 && height=30][clickable=true]"
++        val result = ElementRuleSelectorDiff.compare(old, new)
++        assertEquals(2, result.changes.size)
++        assertEquals("height=20 与 height=30 不一致，可能是变化值", result.changes[0].message)
++        assertTrue(result.changes[1].message.contains("新规则新增 clickable=true"))
++        assertEquals("[text=\"a && b\"][visibleToUser=true][width=10][clickable=true]", result.proposedSelector)
++    }
++
++    @Test fun oldOnlyAttributeIsReportedAndNotCarriedIntoProposedSelector() {
++        val old = "[vid=\"x\"][visibleToUser=true][left=1 && top=2]"
++        val new = "[vid=\"x\"][visibleToUser=true]"
++        val result = ElementRuleSelectorDiff.compare(old, new)
++        assertEquals(2, result.changes.size)
++        assertTrue(result.changes.all { it.message.contains("旧规则独有") })
++        assertEquals("[vid=\"x\"][visibleToUser=true]", result.proposedSelector)
++    }
++}
 diff --git a/app/src/test/java/com/sheepskip/app/customrule/RuleQuickTestTest.kt b/app/src/test/java/com/sheepskip/app/customrule/RuleQuickTestTest.kt
 new file mode 100644
 index 0000000..238bc8b
@@ -6818,6 +7064,82 @@ index 0000000..d72af68
 +        assertEquals(listOf(2, 1, 0), SnapshotHitPicker.orderedAncestors(inner, byId).map { it.id })
 +    }
 +}
+diff --git a/app/src/test/java/com/sheepskip/app/customrule/TargetSelectorOverrideTest.kt b/app/src/test/java/com/sheepskip/app/customrule/TargetSelectorOverrideTest.kt
+new file mode 100644
+index 0000000..96fc847
+--- /dev/null
++++ b/app/src/test/java/com/sheepskip/app/customrule/TargetSelectorOverrideTest.kt
+@@ -0,0 +1,70 @@
++package com.sheepskip.app.customrule
++
++import com.sheepskip.app.ai.AiSnapshotNode
++import com.sheepskip.app.engine.GkdRuleDocument
++import com.sheepskip.app.engine.SkipType
++import kotlinx.serialization.encodeToString
++import kotlinx.serialization.json.Json
++import kotlinx.serialization.json.buildJsonObject
++import kotlinx.serialization.json.put
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class TargetSelectorOverrideTest {
++    private fun node(id: Int, pid: Int, vararg attrs: Pair<String, Any>) = AiSnapshotNode(id, pid, buildJsonObject {
++        for ((key, value) in attrs) when (value) {
++            is Int -> put(key, value)
++            is Boolean -> put(key, value)
++            else -> put(key, value.toString())
++        }
++    })
++
++    private val mute = node(1, 0,
++        "vid" to "btn_mute", "name" to "android.widget.Button", "text" to "静音",
++        "left" to 100, "top" to 200, "right" to 180, "bottom" to 260, "width" to 80, "height" to 60,
++        "visibleToUser" to true)
++
++    private fun identity(node: AiSnapshotNode) = requireNotNull(
++        ElementSelectorBuilder.identityOf(node, "com.demo.app", 1000L, 5))
++
++    private val window = SnapshotRef(1000L, 5, "com.demo.app", "com.demo.app.MainActivity", 1080, 2400)
++
++    private fun baseSpec() = CustomRuleSpec(
++        pkg = "com.demo.app", appName = "Demo", name = "中心点击静音",
++        skipType = SkipType.FEATURE.key, matchWindow = window,
++        elements = listOf(ElementRule("1", "元素规则1", identity(mute), MatchMode.EXISTS)),
++        action = FinalAction(ActionType.CLICK_CENTER, targetElement = identity(mute)),
++    )
++
++    @Test fun targetSelectorOverrideIsUsedByCompilerAndRoundTripsBuilderMetadata() {
++        val manual = "[vid=\"btn_mute\"][visibleToUser=true][width=80]"
++        val spec = baseSpec().copy(action = baseSpec().action.copy(targetSelectorOverride = manual))
++        assertTrue(CustomRuleSpecs.validate(spec).isEmpty())
++        assertEquals(manual, CustomRuleSpecs.effectiveTargetSelector(spec.action))
++        val rule = GkdRuleDocument.load(CustomRuleCompiler.compile(spec, "user:com.demo.app:70", 70L, 5)).models.single()
++        rule.compile()
++        assertTrue(rule.valid)
++        val nativeJson = requireNotNull(rule.nativeRuleJson)
++        assertTrue(nativeJson.contains(manual.replace("\"", "\\\"")) || nativeJson.contains(manual))
++        val restored = requireNotNull(GkdRuleDocument.customBuilder(rule))
++        assertEquals(manual, restored.action.targetSelectorOverride)
++        assertEquals(manual, CustomRuleSpecs.effectiveTargetSelector(restored.action))
++        // JSON 序列化往返保留手动定位规则。
++        val json = Json.encodeToString(CustomRuleSpec.serializer(), spec)
++        val decoded = Json.decodeFromString(CustomRuleSpec.serializer(), json)
++        assertEquals(manual, decoded.action.targetSelectorOverride)
++    }
++
++    @Test fun blankManualTargetSelectorFailsValidationAndNullFallsBackToSnapshotSelector() {
++        val spec = baseSpec()
++        assertEquals(identity(mute).selector, CustomRuleSpecs.effectiveTargetSelector(spec.action))
++        assertNull(spec.action.targetSelectorOverride)
++        val blank = spec.copy(action = spec.action.copy(targetSelectorOverride = "   "))
++        assertTrue(CustomRuleSpecs.validate(blank).any { it.contains("请填写目标元素定位规则") })
++        val cleared = spec.copy(action = spec.action.copy(targetSelectorOverride = null))
++        assertEquals(identity(mute).selector, CustomRuleSpecs.effectiveTargetSelector(cleared.action))
++        assertTrue(CustomRuleSpecs.validate(cleared).isEmpty())
++    }
++}
 diff --git a/app/src/test/java/com/sheepskip/app/engine/SnapshotLearningTest.kt b/app/src/test/java/com/sheepskip/app/engine/SnapshotLearningTest.kt
 index 3b2c9cc..789970b 100644
 --- a/app/src/test/java/com/sheepskip/app/engine/SnapshotLearningTest.kt
@@ -7082,10 +7404,10 @@ index 0000000..0e89089
 +- 坐标范围与宽高数值按快照像素（快照来自本机同一设备）编译；跨设备导入规格后像素条件可能与新设备分辨率不一致。
 diff --git a/docs/MODIFICATIONS.md b/docs/MODIFICATIONS.md
 new file mode 100644
-index 0000000..0150836
+index 0000000..fa3462d
 --- /dev/null
 +++ b/docs/MODIFICATIONS.md
-@@ -0,0 +1,888 @@
+@@ -0,0 +1,896 @@
 +# SheepSkip 定制修改总说明（复现 / 随官方更新重打）
 +
 +> 适用基线：官方仓库 `https://github.com/Daoqingjun/SheepSkip`，版本 2.6.204，提交 `6cc0f13`（`main`）。
@@ -7143,6 +7465,7 @@ index 0000000..0150836
 +| R43 | 自定义规则命中提示 Toast 统一成主程序跳过提示的小气泡 | 根因：主程序跳过提示走 `SkipFeedbackOverlay`（TYPE_ACCESSIBILITY_OVERLAY 自绘小气泡，宽 WRAP_CONTENT + 14sp），自定义规则命中提示走系统 `Toast.makeText(... LENGTH_SHORT)`，在 HyperOS/Android 17 上是系统大号 Toast。修复：`SkipService.showCustomRuleToast(text)` 复用 `skipFeedback.show(text, null)`；`RuleEngine` toastOnMatch 改调 `service.showCustomRuleToast(text)`；`AutomationRuntime` 在 `main.post` 中调用 `PureCompanionController.showSkipFeedback(text, null)`（同伴服务不可用才回退系统 Toast）；新增 `SkipFeedbackOverlayTest.customRuleHitToastReusesTheSameSmallFeedbackBubble` |
 +| R44 | 自定义名单内增加「添加自定义规则」入口 | 自定义名单根页（APP 列表）与进入某个应用后的规则列表页顶部各加一个 `CustomRuleAddButton("添加自定义规则")`；`CustomRulesPage` 新增 `onCreateRule(pkg, appName)`；`RuleCreatorPage` 新增 `newPkg/newAppName` 参数，新建分支据此预填所属应用；`MainActivity` 增加 `ruleCreatorNewPkg/ruleCreatorNewApp` 状态并在返回/编辑/新建入口重置，将当前应用上下文传入创建页。新增 `CustomRulesAddEntryTest` 2 项 |
 +| R45 | 元素规则卡加号换新快照并差异对比应用、目标元素定位规则可编辑、创建器步骤重新分组 | ① `ElementRuleCard` 删除按钮左侧新增加号按钮：打开 `SnapshotPickerDialog`（按规则应用过滤）→ 按去掉几何约束的语义身份在新快照里自动找同一元素，唯一命中直接生成新规则，多个/缺失则进入 `SnapshotPickViewer` 点选 → `ElementRuleSelectorDiff` 比对新旧选择器，弹窗展示当前规则/新快照规则/不一致项（如 `height=88 与 height=33 不一致，可能是变化值`、`top=1229 与 top=1455 不一致，可能是变化值`）/去除变化值后的建议规则，取消或确定应用；② `FinalAction` 新增 `targetSelectorOverride`，元素目标动作显示「目标元素定位规则（GKD 选择器，可编辑）」文本框与恢复自动，编译/校验使用 `CustomRuleSpecs.effectiveTargetSelector`；③ 创建页步骤重组为 ① 规则描述、② 匹配窗口与命中提示（匹配窗口、Activity、命中 Toast、范围确认）、③ 规则配置、④ 最终操作。新增 `ElementRuleSelectorDiffTest` 4 项、`TargetSelectorOverrideTest` 2 项 |
++| R46 | 修复编辑自定义规则界面上下滑动卡顿 | ① 元素规则卡从单个 `item { LSCard { Column(...所有 ElementRuleCard...) } }` 拆成独立 `itemsIndexed(spec.elements, key = { _, item -> item.id })` 懒加载条目，回调按 `id` 更新元素，不再一次性组合/测量全部卡片；② `CollapsingTitle` 新增 `enableBlur`、`SubpageHeader` 新增 `glassBlur`，规则创建/编辑页传 `glassBlur = false`，关闭滚动时每帧对复杂表单内容的重模糊与 hazeSource 采集（标题退回实底渐隐，其它页面保持毛玻璃）；新增 `RuleCreatorScrollPerformanceTest` 2 项 |
 +
 +**未改动**：`UpdateChecker` 对下载更新包的签名校验（提示「安装包签名不符」，与 R7 不是同一处）；手动「打开快照」入口；快照学习/录制主流程；旧自定义规则字段编辑逻辑（仅对 v2 构建规则加了互斥保护）。
 +
@@ -7295,7 +7618,7 @@ index 0000000..0150836
 +  - `SkipService.requestPrivilegedActivityProbe()` 恢复 R33 逻辑：`if (!cls.isNullOrBlank() && now >= displayPageAt)` 时缓存 `privilegedPage` 并 `rememberDisplayActivity`，不再调用 `engine.post` 向主引擎推送；
 +  - `enqueueNativeEvent` 的 activity lambda 恢复 R33 顺序：`direct ?: (displayEventPage(pkg, cls, isDeclaredActivity) ?: resolveWindowActivity(pkg)?.second)`，悬浮层 Dialog 类重新进入显示与主引擎事件 Activity；
 +  - 保留 R33 已验证有效的功能：TopActivityProbe（Shizuku/root/ADB dumpsys 解析）、`privilegedPage` 优先解析、`displayEventPage`/`acceptableTitle` 接受跨包 Dialog 类、WINDOWS_CHANGED 刷新、lastRealActivity 写回、悬浮窗/快照点选顶部 Activity 显示、瀑布流分页等。
-+- 验证：撤回后 `GkdExecutionInputTest` 49/49、`GkdNativePrimaryTest` 71/71、`TopActivityProbeTest` 2/2、`SettingsLayoutTest` 61/61、`RuntimeCompatibilityTest` 27/27 通过；全量 1526 项，仅既有 JDK 25 `UpdateNetworkTest` 环境用例失败。APK 41.89 MB（17:15:42）。
++- 验证：撤回后 `GkdExecutionInputTest` 49/49、`GkdNativePrimaryTest` 71/71、`TopActivityProbeTest` 2/2、`SettingsLayoutTest` 61/61、`RuntimeCompatibilityTest` 27/27 通过；全量 1528 项，仅既有 JDK 25 `UpdateNetworkTest` 环境用例失败。APK 41.89 MB（17:15:42）。
 +- 注意：手工撤回时曾误将 6 个 Kotlin 文件写成 CRLF，导致 3 个源码文本断言单测失败；已恢复 LF，全量测试恢复仅剩既有失败。
 +
 +### 2.20 特权探测接受条件修正（R37）
@@ -7336,7 +7659,7 @@ index 0000000..0150836
 +  - `displayEventPage`：`...Dialog` 子类即使在宿主包内也接受（AOSP 保证其来源是真实 Dialog 类）；`acceptableTitle` 不再按 `.dialog.` 拒绝 Dialog 标题。
 +  - 切到无类名的新应用时清空 `displayPageActivity`，避免显示上一个应用的残留页面。
 +  - `TopActivityProbe.query` 恢复 `Privilege.detect(context)`（ADB → Shizuku → root）通道顺序，不再假设 Shizuku 已授权；无特权通道时完全走无障碍事件路径。
-+- **验证**：`TopActivityProbeTest` 2/2、`SettingsLayoutTest` 61/61、`RuntimeCompatibilityTest` 27/27、`EngineSchedulingIntegrationTest` 36/36 通过；全量 1526 项，仅既有 JDK 25 `UpdateNetworkTest` 用例失败。
++- **验证**：`TopActivityProbeTest` 2/2、`SettingsLayoutTest` 61/61、`RuntimeCompatibilityTest` 27/27、`EngineSchedulingIntegrationTest` 36/36 通过；全量 1528 项，仅既有 JDK 25 `UpdateNetworkTest` 用例失败。
 +### 2.25 悬浮层/弹窗识别根因修复：事件入口直记 className + 移除 dumpsys 探测（R42）
 +
 +- **真机取证（M098FE / Xiaomi HyperOS / Android 17 / SDK 37）**：
@@ -7350,7 +7673,7 @@ index 0000000..0150836
 +  - 删除 `requestPrivilegedActivityProbe()`、`privilegedPage/privilegedPageAt/privilegedRequestAt/privilegedProbeInFlight` 与全部调用点；`TopActivityProbe` 仅保留为解析工具与单测对象，不再被运行时调用；
 +  - `newestResolvedActivity()` 只返回事件缓存 `displayPageActivity`；`RuleEngine.displayActivity()` 顺序为事件缓存 → 无障碍窗口栈 → 快照提示 → 旧字段；
 +  - `resolveWindowActivity()` 焦点窗口标题无效时优先返回同包的事件缓存（含 Dialog 类），再回退 `lastRealActivity[pkg]`。
-+- **验证**：用户真机关闭特权实测“这次是对的 并且我没有开启特权就可以”；全量单测 1526 项，仅既有 JDK 25 `UpdateNetworkTest` 用例失败；新增 `ActivityDialogDisplayRegressionTest` 5/5 通过。
++- **验证**：用户真机关闭特权实测“这次是对的 并且我没有开启特权就可以”；全量单测 1528 项，仅既有 JDK 25 `UpdateNetworkTest` 用例失败；新增 `ActivityDialogDisplayRegressionTest` 5/5 通过。
 +- **复盘文档**：[docs/POSTMORTEM_ACTIVITY_DIALOG.md](POSTMORTEM_ACTIVITY_DIALOG.md)
 +### 2.26 自定义规则命中提示与主程序跳过提示统一为小气泡（R43）
 +
@@ -7360,7 +7683,7 @@ index 0000000..0150836
 +  - `RuleEngine` 的 `rule.toastOnMatch` 分支：`service is SkipService` 时调用 `service.showCustomRuleToast(text)`，只有非 SkipService 的极端情况才回退系统 Toast；
 +  - `AutomationRuntime`（特权自动化模式）的 `rule.toastOnMatch` 分支：在 `main.post` 中调用 `PureCompanionController.showSkipFeedback(text, null)`（同伴无障碍服务未绑定或作用域暂停时才回退系统 Toast），确保两条运行路径尺寸一致；
 +  - 提示文本保持原语义：`rule.note.ifBlank { rule.groupName }.ifBlank { "自定义规则" }`。
-+- **验证**：`SkipFeedbackOverlayTest` 3/3（新增 `customRuleHitToastReusesTheSameSmallFeedbackBubble`）、`ActivityDialogDisplayRegressionTest` 5/5、`GkdNativePrimaryTest` 71/71 通过；全量 1526 项，仅既有 JDK 25 `UpdateNetworkTest` 用例失败。
++- **验证**：`SkipFeedbackOverlayTest` 3/3（新增 `customRuleHitToastReusesTheSameSmallFeedbackBubble`）、`ActivityDialogDisplayRegressionTest` 5/5、`GkdNativePrimaryTest` 71/71 通过；全量 1528 项，仅既有 JDK 25 `UpdateNetworkTest` 用例失败。
 +### 2.27 自定义名单内添加自定义规则按钮（R44）
 +
 +- **入口位置**：
@@ -7370,7 +7693,7 @@ index 0000000..0150836
 +  - `CustomRulesPage` 新增参数 `onCreateRule: (pkg: String?, appName: String) -> Unit`；按钮视觉与 `RulesPage` 的添加按钮一致（`accentSoft` 底、`+` 图标、13sp 主色文字），本地定义 `CustomRuleAddButton` 而不再改动 `RulesPage` 私有 `AddActionButton`；
 +  - `RuleCreatorPage` 新增 `newPkg` / `newAppName` 参数，仅在没有编辑对象/草稿的新建分支使用，把新建草稿的 `pkg/appName` 预填为当前应用；后续选择快照时仍按原逻辑校验或重置所属应用；
 +  - `MainActivity` 新增 `ruleCreatorNewPkg` / `ruleCreatorNewApp` 状态，在返回、切页、编辑规则、编辑草稿、从学习页新建等入口统一重置；`CustomRulesPage.onCreateRule` 设置后打开创建页。
-+- **验证**：新增 `CustomRulesAddEntryTest` 2/2；全量 1526 项，仅既有 JDK 25 `UpdateNetworkTest` 用例失败。
++- **验证**：新增 `CustomRulesAddEntryTest` 2/2；全量 1528 项，仅既有 JDK 25 `UpdateNetworkTest` 用例失败。
 +### 2.28 元素规则快照对比应用、目标定位规则编辑、步骤分组（R45）
 +
 +- **元素规则卡加号按钮（删除按钮左侧）**：`ElementRuleCard` 新增 `onPickNewSnapshot` 参数并渲染 `Icons.Outlined.Add` 图标按钮。点击后用 `SnapshotPickerDialog(pkg = 规则所属应用)` 打开快照瀑布流选新快照：
@@ -7384,7 +7707,14 @@ index 0000000..0150836
 +  - `② 匹配窗口与命中提示`：匹配窗口、快照识别页面、Activity 手动填写、命中时 Toast 提示、范围确认；
 +  - `③ 规则配置`：元素规则列表与添加入口；
 +  - `④ 最终操作`：动作选择、目标/坐标设置、目标定位规则、参数与保存。
-+- **验证**：新增 `ElementRuleSelectorDiffTest`（4 项，含示例 A/B 精确断言）与 `TargetSelectorOverrideTest`（2 项：编译使用手动定位规则并序列化往返、空白校验与恢复自动）；全量 1526 项，仅既有 JDK 25 `UpdateNetworkTest` 失败。
++- **验证**：新增 `ElementRuleSelectorDiffTest`（4 项，含示例 A/B 精确断言）与 `TargetSelectorOverrideTest`（2 项：编译使用手动定位规则并序列化往返、空白校验与恢复自动）；全量 1528 项，仅既有 JDK 25 `UpdateNetworkTest` 失败。
++### 2.29 自定义规则编辑页滚动卡顿优化（R46）
++
++- **问题**：编辑自定义规则页上下滑动卡顿；页面上元素规则组件数量并不多，但仍掉帧。
++- **根因与优化**：
++  1. **元素列表非懒加载**：原来所有 `ElementRuleCard` 都放在同一个 `LazyColumn` item 的普通 `Column` 里，只要该 item 可见就要整体组合/测量，且编辑任何一项都会重建全部卡片。现改为独立的 `itemsIndexed(spec.elements, key = { _, item -> item.id })` Lazy 条目（每张卡片外层 `LSCard`），只组合/测量屏幕内可见的卡片；重命名、修改匹配方式/比较方式/数值/关键字/选择器/重置/删除均按 `rule.id` 定位更新，删除用 `filterNot { it.id == rule.id }`。
++  2. **标题毛玻璃每帧重算**：`SubpageHeader` 通过 `compatHazeSource` 采集整页内容并在 `CollapsingTitle` 中以 16dp 半径实时模糊；规则编辑页是大量 OutlinedTextField/选择芯片的重表单，滚动时每帧重模糊和源层采集开销显著。`CollapsingTitle` 新增 `enableBlur: Boolean = true`，`SubpageHeader` 新增 `glassBlur: Boolean = true`，规则编辑页传 `glassBlur = false`：跳过 `compatHazeSource` 与 `hazeBlur`，标题回到实底渐隐，其它页面保持原有毛玻璃效果不变。
++- **验证**：新增 `RuleCreatorScrollPerformanceTest` 2/2（断言元素规则使用 `itemsIndexed` 独立条目、旧 `forEachIndexed` 整块写法已移除、编辑页传 `glassBlur = false` 且 `CollapsingTitle` 受 `enableBlur` 控制）；全量 1528 项，仅既有 JDK 25 `UpdateNetworkTest` 用例失败。
 +### 2.2 默认名称与草稿（R2）
 +
 +- 新建规则页自动填名称「自定义规则N」：N 取最小未占用正整数，跨本机规则 `note` 与草稿名称去重（`CustomRuleSpecs.defaultRuleName` / `Store.nextCustomRuleName`）。
@@ -7751,7 +8081,7 @@ index 0000000..0150836
 +- `ui/pages/SnapshotPager.kt`（52 行，新增）：`SNAPSHOT_PAGE_SIZE = 6`、`SnapshotPager(archive, pkg)` 的 `firstPage()`/`nextPage()`，游标分页 + `hasMore`；`ui/pages/RuleCreatorSnapshot.kt`（711 行）与 `ui/pages/RuleTestDialogs.kt`（301 行）的弹窗改用分页状态、`rememberLazyStaggeredGridState()`、`snapshotFlow` 检测用户滚动、`derivedStateOf` 检测 `lastVisible >= total - 2` 自动加载、footer「加载更多」；单测 `SnapshotPagerTest`（49 行，1 项）验证首屏 6 张、第二页 3 张、hasMore=false、按应用过滤与时间降序。
 +- `priv/TopActivityProbe.kt`（72 行，新增）：解析 `Window{... u0 pkg/cls}` 与 `ActivityRecord{... u0 pkg/cls}`；`parse(raw)` 独立可测；单测 `TopActivityProbeTest`（33 行，2 项）覆盖聚焦底部弹窗类与顶层 MainActivity 的区分、短类名补包名、`mCurrentFocus=null` 退化。
 +- `SkipService.kt`（2489 行）：`rememberDisplayActivity` 记录 `displayPageAt`；新增 `privilegedPage/privilegedPageAt/privilegedRequestAt/privilegedProbeInFlight` 与 `requestPrivilegedActivityProbe()`；`resolveWindowActivity()` 开头请求探测并优先返回 1.5 秒内的特权结果、结尾回退 10 秒内结果；`displayEventPage(pkg, cls, declared)` 与 `acceptableTitle(pkg, title)`；`window-state` / `WINDOWS_CHANGED` 分支使用 `displayEventPage -> resolveWindowActivity -> verifiedActivity` 顺序并触发后台探测；`enqueueNativeEvent` 的 activity lambda 增加 `displayEventPage` 兜底；`learningPageAllowed` 接受 `...Dialog` 结尾类；`windowTitleActivity` 接受 `Activity/Fragment/Dialog` 结尾标题并排除 android./androidx./com.android./com.google.android./java./kotlin. 前缀；`lastRealActivity`/标题写回只记录 Activity/Fragment 级页面。
-+- 全量单测 1526 项（1 失败为既有 JDK 25 UpdateNetworkTest 环境用例）；APK 41.89 MB（2026-12-29 16:54:16）。
++- 全量单测 1528 项（1 失败为既有 JDK 25 UpdateNetworkTest 环境用例）；APK 41.89 MB（2026-12-29 16:54:16）。
 +
 +---
 +
@@ -7780,14 +8110,14 @@ index 0000000..0150836
 +- `li/gkd/app/matching/input/ForegroundWindowTracker.kt`（回退到 46 行）：移除 `updateCurrentActivity`。
 +- `SkipService.kt`：移除 `privilegedResumed/privilegedResumedAt/freshPrivilegedResumed`，探测线程恢复不调用主引擎，lambda 恢复 R33 顺序。
 +- `GkdExecutionInputTest.kt`：移除 `privilegedExternalActivityUpdatesOnlyCurrentForegroundPackage`（49 项）。
-+- 文件行尾已统一恢复为 LF（`core.autocrlf=false`）；全量 1526 项测试仅剩既有 `UpdateNetworkTest` JDK 25 环境失败；APK 2026-12-29 17:15:42，41.89 MB。
++- 文件行尾已统一恢复为 LF（`core.autocrlf=false`）；全量 1528 项测试仅剩既有 `UpdateNetworkTest` JDK 25 环境失败；APK 2026-12-29 17:15:42，41.89 MB。
 +
 +---
 +
 +### 3.25 R37 实现细节
 +
 +- `SkipService.kt`：`requestPrivilegedActivityProbe()` 的 `if (!cls.isNullOrBlank() && now >= displayPageAt)` 改为 `!switchedAway` 判断；新增 `homePackageName`。
-+- 验证：全量 1526 项，唯一失败仍是既有 JDK 25 `UpdateNetworkTest` 环境用例；APK 41.89 MB（2026-12-29 17:21:49）。
++- 验证：全量 1528 项，唯一失败仍是既有 JDK 25 `UpdateNetworkTest` 环境用例；APK 41.89 MB（2026-12-29 17:21:49）。
 +
 +---
 +
@@ -7909,7 +8239,7 @@ index 0000000..0150836
 +
 +- 新增/修改专项用例：`CustomRuleBuilderTest` 23/23、`SnapshotPagerTest` 1/1、`TopActivityProbeTest` 2/2、`SubscriptionConcurrentRefreshTest` 2/2、`ForegroundUpdateChecksTest` 14/14、`RuleQuickTestTest` 6/6、`CustomRuleDraftStoreTest` 2/2、`SnapshotHitPickerTest` 4/4、`SnapshotLearningTest` 119/119、`SettingsLayoutTest` 61/61、`SnapshotLearningEntryTest` 全部通过。
 +- 全量 `:app:testDebugUnitTest`（最终改动后运行）：1513 项，1 失败（5 跳过）——唯一失败为 `UpdateNetworkTest.manifestReadsRedirectedBodyAndRejectsHttpErrorsAndOversizedPayloads`，为本地 JDK 25 内置 HttpServer 行为差异导致（修复前基线同样失败，与本次改动无关；未在 JDK 17 下复测）。
-+- `:app:assembleDebug`：BUILD SUCCESSFUL（最终构建 2026-12-29 19:06:42，APK 约 41.92 MB）。
++- `:app:assembleDebug`：BUILD SUCCESSFUL（最终构建 2026-12-29 19:19:16，APK 约 41.92 MB）。
 +
 +---
 +

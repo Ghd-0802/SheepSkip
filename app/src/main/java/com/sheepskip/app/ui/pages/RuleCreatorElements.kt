@@ -16,6 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -72,6 +73,7 @@ internal fun ElementRuleCard(
     onSelectorChange: (String) -> Unit,
     onResetSelector: () -> Unit,
     onReselectRange: () -> Unit,
+    onPickNewSnapshot: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val c = ls
@@ -102,6 +104,9 @@ internal fun ElementRuleCard(
             IconButton(onClick = { if (enabled) editingName = !editingName }, enabled = enabled) {
                 Icon(if (editingName) Icons.Filled.Check else Icons.Filled.Edit, if (editingName) "完成编辑" else "编辑名称",
                     tint = c.accentText, modifier = Modifier.size(18.dp))
+            }
+            IconButton(onClick = { if (enabled) onPickNewSnapshot() }, enabled = enabled) {
+                Icon(Icons.Outlined.Add, "用新快照更新规则", tint = c.accentText, modifier = Modifier.size(20.dp))
             }
             IconButton(onClick = { if (enabled) onDelete() }, enabled = enabled) {
                 Icon(Icons.Outlined.Delete, "删除元素规则", tint = c.textTertiary, modifier = Modifier.size(20.dp))

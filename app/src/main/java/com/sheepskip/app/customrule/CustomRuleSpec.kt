@@ -136,6 +136,8 @@ data class NormPoint(val fx: Float, val fy: Float)
 data class FinalAction(
     val type: ActionType? = null,
     val targetElement: NodeIdentity? = null,
+    /** 手动编辑后的目标元素定位规则（GKD 选择器）；null 表示使用 targetElement.selector。 */
+    val targetSelectorOverride: String? = null,
     val point: NormPoint? = null,
     /** SWIPE 起点/终点（相对快照宽高的归一化比例 0..1）。 */
     val swipeStart: NormPoint? = null,
@@ -182,6 +184,11 @@ object CustomRuleSpecs {
     }
 
     fun newDraft(): CustomRuleSpec = CustomRuleSpec()
+
+    /** 最终操作的目标元素实际生效的定位规则：手动编辑优先，否则用快照选点的选择器。 */
+    fun effectiveTargetSelector(action: FinalAction): String? =
+        if (action.targetSelectorOverride != null) action.targetSelectorOverride.trim()
+        else action.targetElement?.selector?.trim()?.takeIf { it.isNotEmpty() }
 
     /** 默认名称「自定义规则N」：N 取最小未占用的正整数（避开已有规则与草稿名称）。 */
     fun defaultRuleName(existingNames: Collection<String>): String {
@@ -296,7 +303,8 @@ object CustomRuleSpecs {
             ActionType.CLICK_NODE, ActionType.CLICK_CENTER, ActionType.LONG_CLICK_NODE,
             ActionType.LONG_CLICK_CENTER, ActionType.LEGACY_CLICK -> {
                 val target = action.targetElement
-                if (target == null || target.selector.isBlank()) issues += "请设置点击目标元素"
+                if (target == null) issues += "请设置点击目标元素"
+                else if (effectiveTargetSelector(action).isNullOrBlank()) issues += "请填写目标元素定位规则"
             }
             ActionType.BACK -> Unit
         }

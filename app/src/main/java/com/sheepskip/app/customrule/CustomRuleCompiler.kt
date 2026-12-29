@@ -45,8 +45,11 @@ internal object CustomRuleCompiler {
         val action = requireNotNull(spec.action.type) { "请选择最终操作" }
         val target = when (action) {
             ActionType.CLICK_NODE, ActionType.CLICK_CENTER, ActionType.LONG_CLICK_NODE,
-            ActionType.LONG_CLICK_CENTER, ActionType.LEGACY_CLICK -> requireNotNull(spec.action.targetElement).selector.also {
-                require(it.isNotBlank()) { "请设置点击目标元素" }
+            ActionType.LONG_CLICK_CENTER, ActionType.LEGACY_CLICK -> {
+                requireNotNull(spec.action.targetElement) { "请设置点击目标元素" }
+                requireNotNull(CustomRuleSpecs.effectiveTargetSelector(spec.action)).also {
+                    require(it.isNotBlank()) { "请填写目标元素定位规则" }
+                }
             }
             // 自定义坐标点击/长按与滑动使用根锚点（窗口区域），位置/滑动坐标均按快照比例换算。
             ActionType.CLICK, ActionType.LONG_CLICK, ActionType.SWIPE, ActionType.BACK -> ROOT_ANCHOR

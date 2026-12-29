@@ -55,8 +55,11 @@ import com.sheepskip.app.customrule.CustomRuleDraftStore
 import com.sheepskip.app.customrule.CustomRuleSpecs
 import com.sheepskip.app.customrule.ElementSelectorBuilder
 import com.sheepskip.app.customrule.ElementRule
+import com.sheepskip.app.customrule.ElementRuleSelectorComparison
+import com.sheepskip.app.customrule.ElementRuleSelectorDiff
 import com.sheepskip.app.customrule.FinalAction
 import com.sheepskip.app.customrule.MatchMode
+import com.sheepskip.app.customrule.NodeIdentity
 import com.sheepskip.app.customrule.NormPoint
 import com.sheepskip.app.customrule.RegionRect
 import com.sheepskip.app.customrule.RuleQuickTest
@@ -99,6 +102,7 @@ private sealed interface PickerDestination {
     data object MatchWindow : PickerDestination
     data object AddElement : PickerDestination
     data object SetTarget : PickerDestination
+    data class UpdateElement(val index: Int) : PickerDestination
 }
 
 private sealed interface ViewerRequest {
@@ -107,7 +111,14 @@ private sealed interface ViewerRequest {
     data class SelectRange(override val snapshot: LearningSnapshot, val elementIndex: Int, val initial: RegionRect?) : ViewerRequest
     data class PickPoint(override val snapshot: LearningSnapshot, val initial: NormPoint?) : ViewerRequest
     data class PickSwipe(override val snapshot: LearningSnapshot, val initialStart: NormPoint?, val initialEnd: NormPoint?) : ViewerRequest
+    data class ReplaceElement(override val snapshot: LearningSnapshot, val elementIndex: Int) : ViewerRequest
 }
+
+private data class PendingRuleApply(
+    val elementIndex: Int,
+    val newIdentity: NodeIdentity,
+    val comparison: ElementRuleSelectorComparison,
+)
 
 private val specSaver = Saver<CustomRuleSpec, String>(
     save = { Json.encodeToString(CustomRuleSpec.serializer(), it) },
@@ -245,6 +256,7 @@ private fun RuleCreatorContent(
     var testResults by remember { mutableStateOf<List<SnapshotTestResult>?>(null) }
     var testing by remember { mutableStateOf(false) }
     var testError by remember { mutableStateOf<String?>(null) }
+    var pendingApply by remember { mutableStateOf<PendingRuleApply?>(null) }
     val scroll = rememberLazyListState()
     val issues = remember(spec) { CustomRuleSpecs.validate(spec) }
     val window = spec.matchWindow
@@ -295,10 +307,49 @@ private fun RuleCreatorContent(
         if (mode == MatchMode.RANGE && current.region == null) openRangeViewer(index)
     }
 
+    /** 用新快照里的元素身份生成新规则，与当前生效选择器做差异比较并弹出确认框。 */
+    fun prepareApplyRule(elementIndex: Int, rule: ElementRule, newIdentity: NodeIdentity) {
+        if (newIdentity.selector.isBlank()) { error = "该元素缺少可用定位属性，请换一层"; return }
+        val oldSelector = ElementSelectorBuilder.effectiveSelector(rule)
+        val newSelector = ElementSelectorBuilder.effectiveSelector(
+            rule.copy(element = newIdentity, selectorOverride = null)
+        )
+        pendingApply = PendingRuleApply(
+            elementIndex = elementIndex,
+            newIdentity = newIdentity,
+            comparison = ElementRuleSelectorDiff.compare(oldSelector, newSelector),
+        )
+        error = null
+    }
+
+    fun applyPendingRule(pending: PendingRuleApply) {
+        val current = spec.elements.getOrNull(pending.elementIndex) ?: run { pendingApply = null; return }
+        val proposed = pending.comparison.proposedSelector
+        if (proposed.isBlank()) {
+            error = "去重后的选择器为空，无法应用新规则"
+            pendingApply = null
+            return
+        }
+        val newIdentity = pending.newIdentity
+        val generatedSelector = ElementSelectorBuilder.effectiveSelector(
+            current.copy(element = newIdentity, selectorOverride = null)
+        )
+        val override = if (proposed == generatedSelector) null else proposed
+        val updatedElement = if (override == null) newIdentity else newIdentity.copy(selector = proposed)
+        spec = spec.copy(elements = spec.elements.mapIndexed { i, item ->
+            if (i != pending.elementIndex) item
+            else item.copy(element = updatedElement, selectorOverride = override)
+        })
+        pendingApply = null
+    }
+
     fun beginPicker(dest: PickerDestination) {
         if (saving || loadingSnapshot) return
         when (dest) {
             PickerDestination.MatchWindow -> picker = dest
+            is PickerDestination.UpdateElement -> {
+                if (spec.elements.getOrNull(dest.index) != null) picker = dest
+            }
             PickerDestination.AddElement -> {
                 if (spec.matchWindow == null) { error = "请先在规则描述中选择匹配窗口"; return }
                 if (spec.elements.size >= CustomRuleSpecs.MAX_ELEMENTS) {
@@ -329,6 +380,33 @@ private fun RuleCreatorContent(
                 error = null
             }
             PickerDestination.AddElement -> viewer = ViewerRequest.PickElement(snapshot, target = false)
+            is PickerDestination.UpdateElement -> {
+                val rule = spec.elements.getOrNull(dest.index)
+                if (rule == null) { error = "元素规则不存在，可能已被删除"; return }
+                val pkg = snapshot.tree.appId
+                if (spec.pkg.isNotBlank() && pkg != spec.pkg) {
+                    error = "所选快照属于其他应用（$pkg），不是当前规则的应用"
+                    return
+                }
+                val nodes = snapshot.tree.nodes
+                // 先按去掉几何约束后的语义身份在快照里找同一元素；唯一命中直接生成新规则，
+                // 多个候选或找不到时再进入快照点选让用户指定。
+                val signature = ElementSelectorBuilder.semanticIdentity(rule.element.selector)
+                val matches = if (signature.isBlank()) emptyList() else nodes.filter { node ->
+                    val selector = ElementSelectorBuilder.identity(node, pkg, nodes) ?: return@filter false
+                    ElementSelectorBuilder.semanticIdentity(selector) == signature
+                }
+                if (matches.size == 1) {
+                    val identity = ElementSelectorBuilder.identityOf(
+                        matches[0], pkg, snapshot.savedAt, snapshot.selectedWindow, nodes
+                    )
+                    if (identity == null) error = "该元素缺少可用定位属性，请换一层"
+                    else prepareApplyRule(dest.index, rule, identity)
+                } else {
+                    viewer = ViewerRequest.ReplaceElement(snapshot, dest.index)
+                    error = null
+                }
+            }
             PickerDestination.SetTarget -> {
                 viewer = when (spec.action.type) {
                     ActionType.SWIPE -> ViewerRequest.PickSwipe(snapshot, spec.action.swipeStart, spec.action.swipeEnd)
@@ -344,7 +422,7 @@ private fun RuleCreatorContent(
         when (request) {
             is ViewerRequest.PickElement -> if (result is SnapshotPickResult.Element) {
                 if (request.target) {
-                    spec = spec.copy(action = spec.action.copy(targetElement = result.identity))
+                    spec = spec.copy(action = spec.action.copy(targetElement = result.identity, targetSelectorOverride = null))
                 } else {
                     val rule = ElementRule(
                         id = UUID.randomUUID().toString(),
@@ -354,6 +432,11 @@ private fun RuleCreatorContent(
                     )
                     spec = spec.copy(elements = spec.elements + rule)
                 }
+            }
+            is ViewerRequest.ReplaceElement -> if (result is SnapshotPickResult.Element) {
+                val rule = spec.elements.getOrNull(request.elementIndex)
+                if (rule == null) error = "元素规则不存在，可能已被删除"
+                else prepareApplyRule(request.elementIndex, rule, result.identity)
             }
             is ViewerRequest.SelectRange -> if (result is SnapshotPickResult.Region) {
                 spec = spec.copy(elements = spec.elements.mapIndexed { i, item ->
@@ -455,6 +538,10 @@ private fun RuleCreatorContent(
                 isCurrent = isCurrent, onBack = { viewer = null }, onConfirm = ::onViewerConfirm,
                 initialSwipeStart = currentViewer.initialStart, initialSwipeEnd = currentViewer.initialEnd,
             )
+            is ViewerRequest.ReplaceElement -> SnapshotPickViewer(
+                snapshot = snapshot, mode = SnapshotPickMode.ELEMENT, title = "选择新快照中的元素",
+                isCurrent = isCurrent, onBack = { viewer = null }, onConfirm = ::onViewerConfirm,
+            )
         }
         return
     }
@@ -476,6 +563,14 @@ private fun RuleCreatorContent(
                         DescriptionSection(
                             spec = spec, enabled = !saving && !loadingSnapshot,
                             onSpecChange = { spec = it },
+                        )
+                    }
+                }
+                item {
+                    LSCard {
+                        MatchWindowSection(
+                            spec = spec, enabled = !saving && !loadingSnapshot,
+                            onSpecChange = { spec = it },
                             onPickWindow = { beginPicker(PickerDestination.MatchWindow) },
                             scopeConfirmed = spec.scopeConfirmed,
                             onScopeConfirmed = { on -> spec = spec.copy(scopeConfirmed = on) },
@@ -486,7 +581,7 @@ private fun RuleCreatorContent(
                 item {
                     LSCard {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("② 规则配置", color = c.accentText, fontSize = 12.sp,
+                            Text("③ 规则配置", color = c.accentText, fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                             IconButton(
                                 onClick = { beginPicker(PickerDestination.AddElement) },
@@ -544,6 +639,7 @@ private fun RuleCreatorContent(
                                             })
                                         },
                                         onReselectRange = { openRangeViewer(index) },
+                                        onPickNewSnapshot = { beginPicker(PickerDestination.UpdateElement(index)) },
                                         onDelete = {
                                             spec = spec.copy(elements = spec.elements.filterIndexed { i, _ -> i != index })
                                         },
@@ -601,12 +697,53 @@ private fun RuleCreatorContent(
 
     val currentPicker = picker
     if (currentPicker != null) {
-        val filterPkg = if (currentPicker == PickerDestination.MatchWindow) editing?.pkg else spec.matchWindow?.pkg
+        val filterPkg = when (currentPicker) {
+            PickerDestination.MatchWindow -> editing?.pkg
+            is PickerDestination.UpdateElement -> spec.pkg.takeIf { it.isNotBlank() }
+            else -> spec.matchWindow?.pkg
+        }
         SnapshotPickerDialog(
             pkg = filterPkg,
             appName = spec.appName,
             onDismiss = { picker = null },
             onPick = { snapshot -> onSnapshotPicked(snapshot, currentPicker) },
+        )
+    }
+    pendingApply?.let { pending ->
+        val comparison = pending.comparison
+        LsAlertDialog(
+            onDismissRequest = { pendingApply = null },
+            title = { Text("应用新规则", color = c.textHeading) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("当前规则：", color = c.textSecondary, fontSize = 12.sp)
+                    Text(comparison.oldSelector.ifBlank { "（空）" }, color = c.textPrimary, fontSize = 12.sp)
+                    Text("新快照规则：", color = c.textSecondary, fontSize = 12.sp)
+                    Text(comparison.newSelector.ifBlank { "（空）" }, color = c.textPrimary, fontSize = 12.sp)
+                    if (comparison.changes.isEmpty()) {
+                        Text("两条规则一致，无需去除变化值。", color = c.textSecondary, fontSize = 12.sp)
+                    } else {
+                        Text("发现 ${comparison.changes.size} 处不一致：", color = c.accentText, fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold)
+                        comparison.changes.forEach { change ->
+                            Text("· ${change.message}", color = c.textPrimary, fontSize = 12.sp)
+                        }
+                        Text("是否去除变化值并应用新规则？", color = c.textSecondary, fontSize = 12.sp)
+                    }
+                    Text("建议应用的新规则：", color = c.textSecondary, fontSize = 12.sp)
+                    Text(comparison.proposedSelector.ifBlank { "（无可用选择器）" }, color = c.accentText,
+                        fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = { Text("取消") },
+            confirmButton = {
+                Text("确定", color = if (comparison.proposedSelector.isBlank()) c.textTertiary else c.accentText)
+            },
+            onConfirm = {
+                if (comparison.proposedSelector.isNotBlank()) applyPendingRule(pending)
+                else { error = "去重后的选择器为空，无法应用新规则"; pendingApply = null }
+            },
+            onDismissClick = { pendingApply = null },
         )
     }
     if (showTestPicker) {
@@ -641,10 +778,6 @@ private fun DescriptionSection(
     spec: CustomRuleSpec,
     enabled: Boolean,
     onSpecChange: (CustomRuleSpec) -> Unit,
-    onPickWindow: () -> Unit,
-    scopeConfirmed: Boolean,
-    onScopeConfirmed: (Boolean) -> Unit,
-    needsScopeConfirm: Boolean,
 ) {
     val c = ls
     val colors = creatorFieldColors()
@@ -685,6 +818,23 @@ private fun DescriptionSection(
                 }, Modifier.weight(1f), enabled = enabled)
             }
         }
+    }
+}
+
+@Composable
+private fun MatchWindowSection(
+    spec: CustomRuleSpec,
+    enabled: Boolean,
+    onSpecChange: (CustomRuleSpec) -> Unit,
+    onPickWindow: () -> Unit,
+    scopeConfirmed: Boolean,
+    onScopeConfirmed: (Boolean) -> Unit,
+    needsScopeConfirm: Boolean,
+) {
+    val c = ls
+    val colors = creatorFieldColors()
+    Column(verticalArrangement = Arrangement.spacedBy(LsSpace.listGap)) {
+        Text("② 匹配窗口与命中提示", color = c.accentText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         val window = spec.matchWindow
         val snapshotActivity = window?.activityId?.trim()?.takeIf { it.isNotEmpty() }
         val effectiveActivities = CustomRuleSpecs.effectiveActivityIds(spec)
@@ -748,7 +898,7 @@ private fun DescriptionSection(
             Text("未限定页面 Activity（快照未识别且未手动填写），将按应用范围匹配。",
                 color = c.textSecondary, fontSize = 12.sp, lineHeight = 18.sp)
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(checked = scopeConfirmed, enabled = enabled, onCheckedChange = { onScopeConfirmed(it) })
+                Checkbox(checked = scopeConfirmed, enabled = enabled, onCheckedChange = { on -> onScopeConfirmed(on) })
                 Text("我确认按应用范围匹配", color = c.textPrimary, fontSize = 12.sp)
             }
         }
@@ -768,7 +918,7 @@ private fun FinalActionSection(
     val config = spec.config
     var advanced by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(LsSpace.listGap)) {
-        Text("③ 最终操作", color = c.accentText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        Text("④ 最终操作", color = c.accentText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         val actionOrder = listOf(
             ActionType.CLICK, ActionType.CLICK_NODE, ActionType.CLICK_CENTER,
             ActionType.LONG_CLICK, ActionType.LONG_CLICK_NODE, ActionType.LONG_CLICK_CENTER,
@@ -834,6 +984,35 @@ private fun FinalActionSection(
                 else -> spec.action.targetElement?.let { "已选：${it.label()}" } ?: "尚未设置点击目标元素"
             }
             Text(summary, color = c.textSecondary, fontSize = 12.sp)
+            if (needsElementTarget && spec.action.targetElement != null) {
+                val targetSelector = CustomRuleSpecs.effectiveTargetSelector(spec.action).orEmpty()
+                OutlinedTextField(
+                    value = targetSelector,
+                    onValueChange = { text ->
+                        if (enabled) onSpecChange(spec.copy(action = spec.action.copy(targetSelectorOverride = text)))
+                    },
+                    label = { Text("目标元素定位规则（GKD 选择器，可编辑）") },
+                    enabled = enabled,
+                    isError = targetSelector.isBlank(),
+                    colors = colors,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 2,
+                    maxLines = 5,
+                )
+                if (spec.action.targetSelectorOverride != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("已手动编辑定位规则；重新设置目标会恢复自动生成", color = c.textSecondary,
+                            fontSize = 11.sp, lineHeight = 16.sp, modifier = Modifier.weight(1f))
+                        Text("恢复自动", color = c.accentText, fontSize = 12.sp,
+                            modifier = Modifier.clickable(enabled = enabled) {
+                                if (enabled) onSpecChange(spec.copy(action = spec.action.copy(targetSelectorOverride = null)))
+                            }.padding(4.dp))
+                    }
+                } else {
+                    Text("可手动修改定位规则；留空会阻止保存。", color = c.textSecondary, fontSize = 11.sp)
+                }
+            }
         } else if (type == ActionType.BACK) {
             Text("命中后执行系统返回按键", color = c.textSecondary, fontSize = 12.sp)
         }

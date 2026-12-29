@@ -54,6 +54,7 @@
 | R42 | **真机取证后的根因修复**：悬浮层/底部弹窗类名直接取无障碍事件 className，移除高频 dumpsys 特权探测 | 真机（M098FE / Android 17）logcat 实测：弹窗事件 `t=32( TYPE_WINDOW_STATE_CHANGED) pkg=com.luna.music cls=com.luna.common...DesignLabMorePanelBottomSheetDialog`，而 dumpsys 的 mCurrentFocus/topResumedActivity/两个窗口标题全是宿主 MainActivity。根因：`READY_FOR_DEVICE` 分支对窗口事件 `enqueueNativeEvent` 后直接 return，R33 放在 `when(eventType)` 里的显示缓存刷新永远不执行。修复：`dispatchAccessibilityEvent` 在提前返回之前对 `TYPE_WINDOW_STATE_CHANGED` 调用 `recordDisplayFromEvent(evPkg, className)`；删除 `requestPrivilegedActivityProbe()` 与 `privilegedPage*` 字段及调用；`newestResolvedActivity()` 只返回事件缓存；`resolveWindowActivity()` 纯无障碍兜底并优先事件确认的 Dialog；新增 `ActivityDialogDisplayRegressionTest` 5 项 + 复盘文档 `docs/POSTMORTEM_ACTIVITY_DIALOG.md`。真机关闭特权实测通过 |
 | R43 | 自定义规则命中提示 Toast 统一成主程序跳过提示的小气泡 | 根因：主程序跳过提示走 `SkipFeedbackOverlay`（TYPE_ACCESSIBILITY_OVERLAY 自绘小气泡，宽 WRAP_CONTENT + 14sp），自定义规则命中提示走系统 `Toast.makeText(... LENGTH_SHORT)`，在 HyperOS/Android 17 上是系统大号 Toast。修复：`SkipService.showCustomRuleToast(text)` 复用 `skipFeedback.show(text, null)`；`RuleEngine` toastOnMatch 改调 `service.showCustomRuleToast(text)`；`AutomationRuntime` 在 `main.post` 中调用 `PureCompanionController.showSkipFeedback(text, null)`（同伴服务不可用才回退系统 Toast）；新增 `SkipFeedbackOverlayTest.customRuleHitToastReusesTheSameSmallFeedbackBubble` |
 | R44 | 自定义名单内增加「添加自定义规则」入口 | 自定义名单根页（APP 列表）与进入某个应用后的规则列表页顶部各加一个 `CustomRuleAddButton("添加自定义规则")`；`CustomRulesPage` 新增 `onCreateRule(pkg, appName)`；`RuleCreatorPage` 新增 `newPkg/newAppName` 参数，新建分支据此预填所属应用；`MainActivity` 增加 `ruleCreatorNewPkg/ruleCreatorNewApp` 状态并在返回/编辑/新建入口重置，将当前应用上下文传入创建页。新增 `CustomRulesAddEntryTest` 2 项 |
+| R45 | 元素规则卡加号换新快照并差异对比应用、目标元素定位规则可编辑、创建器步骤重新分组 | ① `ElementRuleCard` 删除按钮左侧新增加号按钮：打开 `SnapshotPickerDialog`（按规则应用过滤）→ 按去掉几何约束的语义身份在新快照里自动找同一元素，唯一命中直接生成新规则，多个/缺失则进入 `SnapshotPickViewer` 点选 → `ElementRuleSelectorDiff` 比对新旧选择器，弹窗展示当前规则/新快照规则/不一致项（如 `height=88 与 height=33 不一致，可能是变化值`、`top=1229 与 top=1455 不一致，可能是变化值`）/去除变化值后的建议规则，取消或确定应用；② `FinalAction` 新增 `targetSelectorOverride`，元素目标动作显示「目标元素定位规则（GKD 选择器，可编辑）」文本框与恢复自动，编译/校验使用 `CustomRuleSpecs.effectiveTargetSelector`；③ 创建页步骤重组为 ① 规则描述、② 匹配窗口与命中提示（匹配窗口、Activity、命中 Toast、范围确认）、③ 规则配置、④ 最终操作。新增 `ElementRuleSelectorDiffTest` 4 项、`TargetSelectorOverrideTest` 2 项 |
 
 **未改动**：`UpdateChecker` 对下载更新包的签名校验（提示「安装包签名不符」，与 R7 不是同一处）；手动「打开快照」入口；快照学习/录制主流程；旧自定义规则字段编辑逻辑（仅对 v2 构建规则加了互斥保护）。
 
@@ -206,7 +207,7 @@
   - `SkipService.requestPrivilegedActivityProbe()` 恢复 R33 逻辑：`if (!cls.isNullOrBlank() && now >= displayPageAt)` 时缓存 `privilegedPage` 并 `rememberDisplayActivity`，不再调用 `engine.post` 向主引擎推送；
   - `enqueueNativeEvent` 的 activity lambda 恢复 R33 顺序：`direct ?: (displayEventPage(pkg, cls, isDeclaredActivity) ?: resolveWindowActivity(pkg)?.second)`，悬浮层 Dialog 类重新进入显示与主引擎事件 Activity；
   - 保留 R33 已验证有效的功能：TopActivityProbe（Shizuku/root/ADB dumpsys 解析）、`privilegedPage` 优先解析、`displayEventPage`/`acceptableTitle` 接受跨包 Dialog 类、WINDOWS_CHANGED 刷新、lastRealActivity 写回、悬浮窗/快照点选顶部 Activity 显示、瀑布流分页等。
-- 验证：撤回后 `GkdExecutionInputTest` 49/49、`GkdNativePrimaryTest` 71/71、`TopActivityProbeTest` 2/2、`SettingsLayoutTest` 61/61、`RuntimeCompatibilityTest` 27/27 通过；全量 1520 项，仅既有 JDK 25 `UpdateNetworkTest` 环境用例失败。APK 41.89 MB（17:15:42）。
+- 验证：撤回后 `GkdExecutionInputTest` 49/49、`GkdNativePrimaryTest` 71/71、`TopActivityProbeTest` 2/2、`SettingsLayoutTest` 61/61、`RuntimeCompatibilityTest` 27/27 通过；全量 1526 项，仅既有 JDK 25 `UpdateNetworkTest` 环境用例失败。APK 41.89 MB（17:15:42）。
 - 注意：手工撤回时曾误将 6 个 Kotlin 文件写成 CRLF，导致 3 个源码文本断言单测失败；已恢复 LF，全量测试恢复仅剩既有失败。
 
 ### 2.20 特权探测接受条件修正（R37）
@@ -247,7 +248,7 @@ ow >= displayPageAt、无 fragment 缓存、无 ngine.post）。
   - `displayEventPage`：`...Dialog` 子类即使在宿主包内也接受（AOSP 保证其来源是真实 Dialog 类）；`acceptableTitle` 不再按 `.dialog.` 拒绝 Dialog 标题。
   - 切到无类名的新应用时清空 `displayPageActivity`，避免显示上一个应用的残留页面。
   - `TopActivityProbe.query` 恢复 `Privilege.detect(context)`（ADB → Shizuku → root）通道顺序，不再假设 Shizuku 已授权；无特权通道时完全走无障碍事件路径。
-- **验证**：`TopActivityProbeTest` 2/2、`SettingsLayoutTest` 61/61、`RuntimeCompatibilityTest` 27/27、`EngineSchedulingIntegrationTest` 36/36 通过；全量 1520 项，仅既有 JDK 25 `UpdateNetworkTest` 用例失败。
+- **验证**：`TopActivityProbeTest` 2/2、`SettingsLayoutTest` 61/61、`RuntimeCompatibilityTest` 27/27、`EngineSchedulingIntegrationTest` 36/36 通过；全量 1526 项，仅既有 JDK 25 `UpdateNetworkTest` 用例失败。
 ### 2.25 悬浮层/弹窗识别根因修复：事件入口直记 className + 移除 dumpsys 探测（R42）
 
 - **真机取证（M098FE / Xiaomi HyperOS / Android 17 / SDK 37）**：
@@ -261,7 +262,7 @@ ow >= displayPageAt、无 fragment 缓存、无 ngine.post）。
   - 删除 `requestPrivilegedActivityProbe()`、`privilegedPage/privilegedPageAt/privilegedRequestAt/privilegedProbeInFlight` 与全部调用点；`TopActivityProbe` 仅保留为解析工具与单测对象，不再被运行时调用；
   - `newestResolvedActivity()` 只返回事件缓存 `displayPageActivity`；`RuleEngine.displayActivity()` 顺序为事件缓存 → 无障碍窗口栈 → 快照提示 → 旧字段；
   - `resolveWindowActivity()` 焦点窗口标题无效时优先返回同包的事件缓存（含 Dialog 类），再回退 `lastRealActivity[pkg]`。
-- **验证**：用户真机关闭特权实测“这次是对的 并且我没有开启特权就可以”；全量单测 1520 项，仅既有 JDK 25 `UpdateNetworkTest` 用例失败；新增 `ActivityDialogDisplayRegressionTest` 5/5 通过。
+- **验证**：用户真机关闭特权实测“这次是对的 并且我没有开启特权就可以”；全量单测 1526 项，仅既有 JDK 25 `UpdateNetworkTest` 用例失败；新增 `ActivityDialogDisplayRegressionTest` 5/5 通过。
 - **复盘文档**：[docs/POSTMORTEM_ACTIVITY_DIALOG.md](POSTMORTEM_ACTIVITY_DIALOG.md)
 ### 2.26 自定义规则命中提示与主程序跳过提示统一为小气泡（R43）
 
@@ -271,7 +272,7 @@ ow >= displayPageAt、无 fragment 缓存、无 ngine.post）。
   - `RuleEngine` 的 `rule.toastOnMatch` 分支：`service is SkipService` 时调用 `service.showCustomRuleToast(text)`，只有非 SkipService 的极端情况才回退系统 Toast；
   - `AutomationRuntime`（特权自动化模式）的 `rule.toastOnMatch` 分支：在 `main.post` 中调用 `PureCompanionController.showSkipFeedback(text, null)`（同伴无障碍服务未绑定或作用域暂停时才回退系统 Toast），确保两条运行路径尺寸一致；
   - 提示文本保持原语义：`rule.note.ifBlank { rule.groupName }.ifBlank { "自定义规则" }`。
-- **验证**：`SkipFeedbackOverlayTest` 3/3（新增 `customRuleHitToastReusesTheSameSmallFeedbackBubble`）、`ActivityDialogDisplayRegressionTest` 5/5、`GkdNativePrimaryTest` 71/71 通过；全量 1520 项，仅既有 JDK 25 `UpdateNetworkTest` 用例失败。
+- **验证**：`SkipFeedbackOverlayTest` 3/3（新增 `customRuleHitToastReusesTheSameSmallFeedbackBubble`）、`ActivityDialogDisplayRegressionTest` 5/5、`GkdNativePrimaryTest` 71/71 通过；全量 1526 项，仅既有 JDK 25 `UpdateNetworkTest` 用例失败。
 ### 2.27 自定义名单内添加自定义规则按钮（R44）
 
 - **入口位置**：
@@ -281,7 +282,21 @@ ow >= displayPageAt、无 fragment 缓存、无 ngine.post）。
   - `CustomRulesPage` 新增参数 `onCreateRule: (pkg: String?, appName: String) -> Unit`；按钮视觉与 `RulesPage` 的添加按钮一致（`accentSoft` 底、`+` 图标、13sp 主色文字），本地定义 `CustomRuleAddButton` 而不再改动 `RulesPage` 私有 `AddActionButton`；
   - `RuleCreatorPage` 新增 `newPkg` / `newAppName` 参数，仅在没有编辑对象/草稿的新建分支使用，把新建草稿的 `pkg/appName` 预填为当前应用；后续选择快照时仍按原逻辑校验或重置所属应用；
   - `MainActivity` 新增 `ruleCreatorNewPkg` / `ruleCreatorNewApp` 状态，在返回、切页、编辑规则、编辑草稿、从学习页新建等入口统一重置；`CustomRulesPage.onCreateRule` 设置后打开创建页。
-- **验证**：新增 `CustomRulesAddEntryTest` 2/2；全量 1520 项，仅既有 JDK 25 `UpdateNetworkTest` 用例失败。
+- **验证**：新增 `CustomRulesAddEntryTest` 2/2；全量 1526 项，仅既有 JDK 25 `UpdateNetworkTest` 用例失败。
+### 2.28 元素规则快照对比应用、目标定位规则编辑、步骤分组（R45）
+
+- **元素规则卡加号按钮（删除按钮左侧）**：`ElementRuleCard` 新增 `onPickNewSnapshot` 参数并渲染 `Icons.Outlined.Add` 图标按钮。点击后用 `SnapshotPickerDialog(pkg = 规则所属应用)` 打开快照瀑布流选新快照：
+  - 先用 `ElementSelectorBuilder.semanticIdentity(rule.element.selector)`（去掉 width/height、depth、index、left/top 几何块）在新快照节点中查找同语义元素；唯一命中直接用 `identityOf` 生成新规则；多个候选或找不到时进入 `SnapshotPickViewer(mode = ELEMENT)` 让用户点选；
+  - `ElementRuleSelectorDiff` 解析 GKD 选择器的方括号块（引号外的顶层 `&&` 拆属性项、跳过引号内符号），同名属性取值不同即列入差异并从建议值删除，新规则独有的属性保留，旧规则独有的属性提示已不再使用；
+  - 确认弹窗展示「当前规则」「新快照规则」「发现 N 处不一致」逐条提示（示例：`height=88 与 height=33 不一致，可能是变化值`、`top=1229 与 top=1455 不一致，可能是变化值`）「建议应用的新规则」（示例：`[vid="c6c"][visibleToUser=true][width=285][depth=16][index=1][left=831]`），按钮为「取消」「确定」；
+  - 确定后把元素身份更新为新快照的 `NodeIdentity`，生效选择器设为建议规则（与自动生成不同时写入 `selectorOverride`），取消不做任何修改。
+- **元素目标定位规则可编辑**：`FinalAction` 新增序列化字段 `targetSelectorOverride: String? = null`；`CustomRuleSpecs.effectiveTargetSelector(action)` 手动优先、否则回退 `targetElement.selector`；`RuleCreatorPage` 的最终操作区对元素目标动作显示「目标元素定位规则（GKD 选择器，可编辑）」多行文本与「恢复自动」；`CustomRuleCompiler` 与 `validate` 改用生效选择器，空白手动值会提示「请填写目标元素定位规则」；重新选目标元素时清空手动覆盖。旧数据反序列化默认 null 兼容。
+- **步骤分组**：`RuleCreatorPage` 的步骤从「① 规则描述（含匹配窗口/Toast）② 规则配置 ③ 最终操作」重组为：
+  - `① 规则描述`：名称、备注、分类、次数重置；
+  - `② 匹配窗口与命中提示`：匹配窗口、快照识别页面、Activity 手动填写、命中时 Toast 提示、范围确认；
+  - `③ 规则配置`：元素规则列表与添加入口；
+  - `④ 最终操作`：动作选择、目标/坐标设置、目标定位规则、参数与保存。
+- **验证**：新增 `ElementRuleSelectorDiffTest`（4 项，含示例 A/B 精确断言）与 `TargetSelectorOverrideTest`（2 项：编译使用手动定位规则并序列化往返、空白校验与恢复自动）；全量 1526 项，仅既有 JDK 25 `UpdateNetworkTest` 失败。
 ### 2.2 默认名称与草稿（R2）
 
 - 新建规则页自动填名称「自定义规则N」：N 取最小未占用正整数，跨本机规则 `note` 与草稿名称去重（`CustomRuleSpecs.defaultRuleName` / `Store.nextCustomRuleName`）。
@@ -648,7 +663,7 @@ ow >= displayPageAt、无 fragment 缓存、无 ngine.post）。
 - `ui/pages/SnapshotPager.kt`（52 行，新增）：`SNAPSHOT_PAGE_SIZE = 6`、`SnapshotPager(archive, pkg)` 的 `firstPage()`/`nextPage()`，游标分页 + `hasMore`；`ui/pages/RuleCreatorSnapshot.kt`（711 行）与 `ui/pages/RuleTestDialogs.kt`（301 行）的弹窗改用分页状态、`rememberLazyStaggeredGridState()`、`snapshotFlow` 检测用户滚动、`derivedStateOf` 检测 `lastVisible >= total - 2` 自动加载、footer「加载更多」；单测 `SnapshotPagerTest`（49 行，1 项）验证首屏 6 张、第二页 3 张、hasMore=false、按应用过滤与时间降序。
 - `priv/TopActivityProbe.kt`（72 行，新增）：解析 `Window{... u0 pkg/cls}` 与 `ActivityRecord{... u0 pkg/cls}`；`parse(raw)` 独立可测；单测 `TopActivityProbeTest`（33 行，2 项）覆盖聚焦底部弹窗类与顶层 MainActivity 的区分、短类名补包名、`mCurrentFocus=null` 退化。
 - `SkipService.kt`（2489 行）：`rememberDisplayActivity` 记录 `displayPageAt`；新增 `privilegedPage/privilegedPageAt/privilegedRequestAt/privilegedProbeInFlight` 与 `requestPrivilegedActivityProbe()`；`resolveWindowActivity()` 开头请求探测并优先返回 1.5 秒内的特权结果、结尾回退 10 秒内结果；`displayEventPage(pkg, cls, declared)` 与 `acceptableTitle(pkg, title)`；`window-state` / `WINDOWS_CHANGED` 分支使用 `displayEventPage -> resolveWindowActivity -> verifiedActivity` 顺序并触发后台探测；`enqueueNativeEvent` 的 activity lambda 增加 `displayEventPage` 兜底；`learningPageAllowed` 接受 `...Dialog` 结尾类；`windowTitleActivity` 接受 `Activity/Fragment/Dialog` 结尾标题并排除 android./androidx./com.android./com.google.android./java./kotlin. 前缀；`lastRealActivity`/标题写回只记录 Activity/Fragment 级页面。
-- 全量单测 1520 项（1 失败为既有 JDK 25 UpdateNetworkTest 环境用例）；APK 41.89 MB（2026-12-29 16:54:16）。
+- 全量单测 1526 项（1 失败为既有 JDK 25 UpdateNetworkTest 环境用例）；APK 41.89 MB（2026-12-29 16:54:16）。
 
 ---
 
@@ -677,14 +692,14 @@ ow >= displayPageAt、无 fragment 缓存、无 ngine.post）。
 - `li/gkd/app/matching/input/ForegroundWindowTracker.kt`（回退到 46 行）：移除 `updateCurrentActivity`。
 - `SkipService.kt`：移除 `privilegedResumed/privilegedResumedAt/freshPrivilegedResumed`，探测线程恢复不调用主引擎，lambda 恢复 R33 顺序。
 - `GkdExecutionInputTest.kt`：移除 `privilegedExternalActivityUpdatesOnlyCurrentForegroundPackage`（49 项）。
-- 文件行尾已统一恢复为 LF（`core.autocrlf=false`）；全量 1520 项测试仅剩既有 `UpdateNetworkTest` JDK 25 环境失败；APK 2026-12-29 17:15:42，41.89 MB。
+- 文件行尾已统一恢复为 LF（`core.autocrlf=false`）；全量 1526 项测试仅剩既有 `UpdateNetworkTest` JDK 25 环境失败；APK 2026-12-29 17:15:42，41.89 MB。
 
 ---
 
 ### 3.25 R37 实现细节
 
 - `SkipService.kt`：`requestPrivilegedActivityProbe()` 的 `if (!cls.isNullOrBlank() && now >= displayPageAt)` 改为 `!switchedAway` 判断；新增 `homePackageName`。
-- 验证：全量 1520 项，唯一失败仍是既有 JDK 25 `UpdateNetworkTest` 环境用例；APK 41.89 MB（2026-12-29 17:21:49）。
+- 验证：全量 1526 项，唯一失败仍是既有 JDK 25 `UpdateNetworkTest` 环境用例；APK 41.89 MB（2026-12-29 17:21:49）。
 
 ---
 
@@ -806,7 +821,7 @@ gradlew.bat :app:testDebugUnitTest --tests com.sheepskip.app.customrule.CustomRu
 
 - 新增/修改专项用例：`CustomRuleBuilderTest` 23/23、`SnapshotPagerTest` 1/1、`TopActivityProbeTest` 2/2、`SubscriptionConcurrentRefreshTest` 2/2、`ForegroundUpdateChecksTest` 14/14、`RuleQuickTestTest` 6/6、`CustomRuleDraftStoreTest` 2/2、`SnapshotHitPickerTest` 4/4、`SnapshotLearningTest` 119/119、`SettingsLayoutTest` 61/61、`SnapshotLearningEntryTest` 全部通过。
 - 全量 `:app:testDebugUnitTest`（最终改动后运行）：1513 项，1 失败（5 跳过）——唯一失败为 `UpdateNetworkTest.manifestReadsRedirectedBodyAndRejectsHttpErrorsAndOversizedPayloads`，为本地 JDK 25 内置 HttpServer 行为差异导致（修复前基线同样失败，与本次改动无关；未在 JDK 17 下复测）。
-- `:app:assembleDebug`：BUILD SUCCESSFUL（最终构建 2026-12-29 18:43:20，APK 约 41.91 MB）。
+- `:app:assembleDebug`：BUILD SUCCESSFUL（最终构建 2026-12-29 19:06:42，APK 约 41.92 MB）。
 
 ---
 

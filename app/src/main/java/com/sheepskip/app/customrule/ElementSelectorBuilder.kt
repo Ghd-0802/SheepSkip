@@ -169,6 +169,9 @@ internal object ElementSelectorBuilder {
     /** 去掉 identity() 为区分同类节点追加的固定几何块，只保留语义标识与可见性守卫。 */
     private fun withoutGeometry(selector: String): String = selector.replace(identityGeometry, "")
 
+    /** 去掉几何约束后的语义身份，用于在不同快照里寻找同一元素。 */
+    fun semanticIdentity(selector: String): String = withoutGeometry(selector)
+
     /** 条件文本框实际展示/生效的选择器：手动编辑优先；不存在类默认用元素标识选择器。 */
     fun effectiveSelector(rule: ElementRule): String =
         rule.selectorOverride?.trim()

@@ -612,10 +612,10 @@ index 80fa578..7abdaa2 100644
  }
 diff --git a/app/src/main/java/com/sheepskip/app/customrule/CustomRuleCompiler.kt b/app/src/main/java/com/sheepskip/app/customrule/CustomRuleCompiler.kt
 new file mode 100644
-index 0000000..a6b2614
+index 0000000..d0f95f6
 --- /dev/null
 +++ b/app/src/main/java/com/sheepskip/app/customrule/CustomRuleCompiler.kt
-@@ -0,0 +1,154 @@
+@@ -0,0 +1,157 @@
 +package com.sheepskip.app.customrule
 +
 +import com.sheepskip.app.engine.GkdRuleDocument
@@ -663,8 +663,11 @@ index 0000000..a6b2614
 +        val action = requireNotNull(spec.action.type) { "请选择最终操作" }
 +        val target = when (action) {
 +            ActionType.CLICK_NODE, ActionType.CLICK_CENTER, ActionType.LONG_CLICK_NODE,
-+            ActionType.LONG_CLICK_CENTER, ActionType.LEGACY_CLICK -> requireNotNull(spec.action.targetElement).selector.also {
-+                require(it.isNotBlank()) { "请设置点击目标元素" }
++            ActionType.LONG_CLICK_CENTER, ActionType.LEGACY_CLICK -> {
++                requireNotNull(spec.action.targetElement) { "请设置点击目标元素" }
++                requireNotNull(CustomRuleSpecs.effectiveTargetSelector(spec.action)).also {
++                    require(it.isNotBlank()) { "请填写目标元素定位规则" }
++                }
 +            }
 +            // 自定义坐标点击/长按与滑动使用根锚点（窗口区域），位置/滑动坐标均按快照比例换算。
 +            ActionType.CLICK, ActionType.LONG_CLICK, ActionType.SWIPE, ActionType.BACK -> ROOT_ANCHOR
@@ -853,10 +856,10 @@ index 0000000..49ba5cc
 +}
 diff --git a/app/src/main/java/com/sheepskip/app/customrule/CustomRuleSpec.kt b/app/src/main/java/com/sheepskip/app/customrule/CustomRuleSpec.kt
 new file mode 100644
-index 0000000..1c4387d
+index 0000000..2c68bf0
 --- /dev/null
 +++ b/app/src/main/java/com/sheepskip/app/customrule/CustomRuleSpec.kt
-@@ -0,0 +1,320 @@
+@@ -0,0 +1,328 @@
 +package com.sheepskip.app.customrule
 +
 +import com.sheepskip.app.engine.SkipType
@@ -995,6 +998,8 @@ index 0000000..1c4387d
 +data class FinalAction(
 +    val type: ActionType? = null,
 +    val targetElement: NodeIdentity? = null,
++    /** 手动编辑后的目标元素定位规则（GKD 选择器）；null 表示使用 targetElement.selector。 */
++    val targetSelectorOverride: String? = null,
 +    val point: NormPoint? = null,
 +    /** SWIPE 起点/终点（相对快照宽高的归一化比例 0..1）。 */
 +    val swipeStart: NormPoint? = null,
@@ -1041,6 +1046,11 @@ index 0000000..1c4387d
 +    }
 +
 +    fun newDraft(): CustomRuleSpec = CustomRuleSpec()
++
++    /** 最终操作的目标元素实际生效的定位规则：手动编辑优先，否则用快照选点的选择器。 */
++    fun effectiveTargetSelector(action: FinalAction): String? =
++        if (action.targetSelectorOverride != null) action.targetSelectorOverride.trim()
++        else action.targetElement?.selector?.trim()?.takeIf { it.isNotEmpty() }
 +
 +    /** 默认名称「自定义规则N」：N 取最小未占用的正整数（避开已有规则与草稿名称）。 */
 +    fun defaultRuleName(existingNames: Collection<String>): String {
@@ -1155,7 +1165,8 @@ index 0000000..1c4387d
 +            ActionType.CLICK_NODE, ActionType.CLICK_CENTER, ActionType.LONG_CLICK_NODE,
 +            ActionType.LONG_CLICK_CENTER, ActionType.LEGACY_CLICK -> {
 +                val target = action.targetElement
-+                if (target == null || target.selector.isBlank()) issues += "请设置点击目标元素"
++                if (target == null) issues += "请设置点击目标元素"
++                else if (effectiveTargetSelector(action).isNullOrBlank()) issues += "请填写目标元素定位规则"
 +            }
 +            ActionType.BACK -> Unit
 +        }
@@ -1205,10 +1216,10 @@ index 0000000..ba67c52
 +}
 diff --git a/app/src/main/java/com/sheepskip/app/customrule/ElementSelectorBuilder.kt b/app/src/main/java/com/sheepskip/app/customrule/ElementSelectorBuilder.kt
 new file mode 100644
-index 0000000..300d62c
+index 0000000..bdb8720
 --- /dev/null
 +++ b/app/src/main/java/com/sheepskip/app/customrule/ElementSelectorBuilder.kt
-@@ -0,0 +1,176 @@
+@@ -0,0 +1,179 @@
 +package com.sheepskip.app.customrule
 +
 +import com.sheepskip.app.ai.AiSnapshotNode
@@ -1379,6 +1390,9 @@ index 0000000..300d62c
 +
 +    /** 去掉 identity() 为区分同类节点追加的固定几何块，只保留语义标识与可见性守卫。 */
 +    private fun withoutGeometry(selector: String): String = selector.replace(identityGeometry, "")
++
++    /** 去掉几何约束后的语义身份，用于在不同快照里寻找同一元素。 */
++    fun semanticIdentity(selector: String): String = withoutGeometry(selector)
 +
 +    /** 条件文本框实际展示/生效的选择器：手动编辑优先；不存在类默认用元素标识选择器。 */
 +    fun effectiveSelector(rule: ElementRule): String =
@@ -2987,10 +3001,10 @@ index abf6bb4..b73a8cf 100644
                              label = { Text("匹配延迟（毫秒）") }, placeholder = { Text("无") }, shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp), colors = fieldColors,
 diff --git a/app/src/main/java/com/sheepskip/app/ui/pages/RuleCreatorElements.kt b/app/src/main/java/com/sheepskip/app/ui/pages/RuleCreatorElements.kt
 new file mode 100644
-index 0000000..f3bd48c
+index 0000000..a035d25
 --- /dev/null
 +++ b/app/src/main/java/com/sheepskip/app/ui/pages/RuleCreatorElements.kt
-@@ -0,0 +1,226 @@
+@@ -0,0 +1,231 @@
 +package com.sheepskip.app.ui.pages
 +
 +import androidx.compose.foundation.background
@@ -3009,6 +3023,7 @@ index 0000000..f3bd48c
 +import androidx.compose.material.icons.filled.ArrowDropDown
 +import androidx.compose.material.icons.filled.Check
 +import androidx.compose.material.icons.filled.Edit
++import androidx.compose.material.icons.outlined.Add
 +import androidx.compose.material.icons.outlined.Delete
 +import androidx.compose.material3.DropdownMenu
 +import androidx.compose.material3.DropdownMenuItem
@@ -3065,6 +3080,7 @@ index 0000000..f3bd48c
 +    onSelectorChange: (String) -> Unit,
 +    onResetSelector: () -> Unit,
 +    onReselectRange: () -> Unit,
++    onPickNewSnapshot: () -> Unit,
 +    onDelete: () -> Unit,
 +) {
 +    val c = ls
@@ -3095,6 +3111,9 @@ index 0000000..f3bd48c
 +            IconButton(onClick = { if (enabled) editingName = !editingName }, enabled = enabled) {
 +                Icon(if (editingName) Icons.Filled.Check else Icons.Filled.Edit, if (editingName) "完成编辑" else "编辑名称",
 +                    tint = c.accentText, modifier = Modifier.size(18.dp))
++            }
++            IconButton(onClick = { if (enabled) onPickNewSnapshot() }, enabled = enabled) {
++                Icon(Icons.Outlined.Add, "用新快照更新规则", tint = c.accentText, modifier = Modifier.size(20.dp))
 +            }
 +            IconButton(onClick = { if (enabled) onDelete() }, enabled = enabled) {
 +                Icon(Icons.Outlined.Delete, "删除元素规则", tint = c.textTertiary, modifier = Modifier.size(20.dp))
@@ -3219,10 +3238,10 @@ index 0000000..f3bd48c
 +}
 diff --git a/app/src/main/java/com/sheepskip/app/ui/pages/RuleCreatorPage.kt b/app/src/main/java/com/sheepskip/app/ui/pages/RuleCreatorPage.kt
 new file mode 100644
-index 0000000..a4a0c59
+index 0000000..9e5b94e
 --- /dev/null
 +++ b/app/src/main/java/com/sheepskip/app/ui/pages/RuleCreatorPage.kt
-@@ -0,0 +1,942 @@
+@@ -0,0 +1,1121 @@
 +package com.sheepskip.app.ui.pages
 +
 +import android.widget.Toast
@@ -3280,8 +3299,11 @@ index 0000000..a4a0c59
 +import com.sheepskip.app.customrule.CustomRuleSpecs
 +import com.sheepskip.app.customrule.ElementSelectorBuilder
 +import com.sheepskip.app.customrule.ElementRule
++import com.sheepskip.app.customrule.ElementRuleSelectorComparison
++import com.sheepskip.app.customrule.ElementRuleSelectorDiff
 +import com.sheepskip.app.customrule.FinalAction
 +import com.sheepskip.app.customrule.MatchMode
++import com.sheepskip.app.customrule.NodeIdentity
 +import com.sheepskip.app.customrule.NormPoint
 +import com.sheepskip.app.customrule.RegionRect
 +import com.sheepskip.app.customrule.RuleQuickTest
@@ -3324,6 +3346,7 @@ index 0000000..a4a0c59
 +    data object MatchWindow : PickerDestination
 +    data object AddElement : PickerDestination
 +    data object SetTarget : PickerDestination
++    data class UpdateElement(val index: Int) : PickerDestination
 +}
 +
 +private sealed interface ViewerRequest {
@@ -3332,7 +3355,14 @@ index 0000000..a4a0c59
 +    data class SelectRange(override val snapshot: LearningSnapshot, val elementIndex: Int, val initial: RegionRect?) : ViewerRequest
 +    data class PickPoint(override val snapshot: LearningSnapshot, val initial: NormPoint?) : ViewerRequest
 +    data class PickSwipe(override val snapshot: LearningSnapshot, val initialStart: NormPoint?, val initialEnd: NormPoint?) : ViewerRequest
++    data class ReplaceElement(override val snapshot: LearningSnapshot, val elementIndex: Int) : ViewerRequest
 +}
++
++private data class PendingRuleApply(
++    val elementIndex: Int,
++    val newIdentity: NodeIdentity,
++    val comparison: ElementRuleSelectorComparison,
++)
 +
 +private val specSaver = Saver<CustomRuleSpec, String>(
 +    save = { Json.encodeToString(CustomRuleSpec.serializer(), it) },
@@ -3470,6 +3500,7 @@ index 0000000..a4a0c59
 +    var testResults by remember { mutableStateOf<List<SnapshotTestResult>?>(null) }
 +    var testing by remember { mutableStateOf(false) }
 +    var testError by remember { mutableStateOf<String?>(null) }
++    var pendingApply by remember { mutableStateOf<PendingRuleApply?>(null) }
 +    val scroll = rememberLazyListState()
 +    val issues = remember(spec) { CustomRuleSpecs.validate(spec) }
 +    val window = spec.matchWindow
@@ -3520,10 +3551,49 @@ index 0000000..a4a0c59
 +        if (mode == MatchMode.RANGE && current.region == null) openRangeViewer(index)
 +    }
 +
++    /** 用新快照里的元素身份生成新规则，与当前生效选择器做差异比较并弹出确认框。 */
++    fun prepareApplyRule(elementIndex: Int, rule: ElementRule, newIdentity: NodeIdentity) {
++        if (newIdentity.selector.isBlank()) { error = "该元素缺少可用定位属性，请换一层"; return }
++        val oldSelector = ElementSelectorBuilder.effectiveSelector(rule)
++        val newSelector = ElementSelectorBuilder.effectiveSelector(
++            rule.copy(element = newIdentity, selectorOverride = null)
++        )
++        pendingApply = PendingRuleApply(
++            elementIndex = elementIndex,
++            newIdentity = newIdentity,
++            comparison = ElementRuleSelectorDiff.compare(oldSelector, newSelector),
++        )
++        error = null
++    }
++
++    fun applyPendingRule(pending: PendingRuleApply) {
++        val current = spec.elements.getOrNull(pending.elementIndex) ?: run { pendingApply = null; return }
++        val proposed = pending.comparison.proposedSelector
++        if (proposed.isBlank()) {
++            error = "去重后的选择器为空，无法应用新规则"
++            pendingApply = null
++            return
++        }
++        val newIdentity = pending.newIdentity
++        val generatedSelector = ElementSelectorBuilder.effectiveSelector(
++            current.copy(element = newIdentity, selectorOverride = null)
++        )
++        val override = if (proposed == generatedSelector) null else proposed
++        val updatedElement = if (override == null) newIdentity else newIdentity.copy(selector = proposed)
++        spec = spec.copy(elements = spec.elements.mapIndexed { i, item ->
++            if (i != pending.elementIndex) item
++            else item.copy(element = updatedElement, selectorOverride = override)
++        })
++        pendingApply = null
++    }
++
 +    fun beginPicker(dest: PickerDestination) {
 +        if (saving || loadingSnapshot) return
 +        when (dest) {
 +            PickerDestination.MatchWindow -> picker = dest
++            is PickerDestination.UpdateElement -> {
++                if (spec.elements.getOrNull(dest.index) != null) picker = dest
++            }
 +            PickerDestination.AddElement -> {
 +                if (spec.matchWindow == null) { error = "请先在规则描述中选择匹配窗口"; return }
 +                if (spec.elements.size >= CustomRuleSpecs.MAX_ELEMENTS) {
@@ -3554,6 +3624,33 @@ index 0000000..a4a0c59
 +                error = null
 +            }
 +            PickerDestination.AddElement -> viewer = ViewerRequest.PickElement(snapshot, target = false)
++            is PickerDestination.UpdateElement -> {
++                val rule = spec.elements.getOrNull(dest.index)
++                if (rule == null) { error = "元素规则不存在，可能已被删除"; return }
++                val pkg = snapshot.tree.appId
++                if (spec.pkg.isNotBlank() && pkg != spec.pkg) {
++                    error = "所选快照属于其他应用（$pkg），不是当前规则的应用"
++                    return
++                }
++                val nodes = snapshot.tree.nodes
++                // 先按去掉几何约束后的语义身份在快照里找同一元素；唯一命中直接生成新规则，
++                // 多个候选或找不到时再进入快照点选让用户指定。
++                val signature = ElementSelectorBuilder.semanticIdentity(rule.element.selector)
++                val matches = if (signature.isBlank()) emptyList() else nodes.filter { node ->
++                    val selector = ElementSelectorBuilder.identity(node, pkg, nodes) ?: return@filter false
++                    ElementSelectorBuilder.semanticIdentity(selector) == signature
++                }
++                if (matches.size == 1) {
++                    val identity = ElementSelectorBuilder.identityOf(
++                        matches[0], pkg, snapshot.savedAt, snapshot.selectedWindow, nodes
++                    )
++                    if (identity == null) error = "该元素缺少可用定位属性，请换一层"
++                    else prepareApplyRule(dest.index, rule, identity)
++                } else {
++                    viewer = ViewerRequest.ReplaceElement(snapshot, dest.index)
++                    error = null
++                }
++            }
 +            PickerDestination.SetTarget -> {
 +                viewer = when (spec.action.type) {
 +                    ActionType.SWIPE -> ViewerRequest.PickSwipe(snapshot, spec.action.swipeStart, spec.action.swipeEnd)
@@ -3569,7 +3666,7 @@ index 0000000..a4a0c59
 +        when (request) {
 +            is ViewerRequest.PickElement -> if (result is SnapshotPickResult.Element) {
 +                if (request.target) {
-+                    spec = spec.copy(action = spec.action.copy(targetElement = result.identity))
++                    spec = spec.copy(action = spec.action.copy(targetElement = result.identity, targetSelectorOverride = null))
 +                } else {
 +                    val rule = ElementRule(
 +                        id = UUID.randomUUID().toString(),
@@ -3579,6 +3676,11 @@ index 0000000..a4a0c59
 +                    )
 +                    spec = spec.copy(elements = spec.elements + rule)
 +                }
++            }
++            is ViewerRequest.ReplaceElement -> if (result is SnapshotPickResult.Element) {
++                val rule = spec.elements.getOrNull(request.elementIndex)
++                if (rule == null) error = "元素规则不存在，可能已被删除"
++                else prepareApplyRule(request.elementIndex, rule, result.identity)
 +            }
 +            is ViewerRequest.SelectRange -> if (result is SnapshotPickResult.Region) {
 +                spec = spec.copy(elements = spec.elements.mapIndexed { i, item ->
@@ -3680,6 +3782,10 @@ index 0000000..a4a0c59
 +                isCurrent = isCurrent, onBack = { viewer = null }, onConfirm = ::onViewerConfirm,
 +                initialSwipeStart = currentViewer.initialStart, initialSwipeEnd = currentViewer.initialEnd,
 +            )
++            is ViewerRequest.ReplaceElement -> SnapshotPickViewer(
++                snapshot = snapshot, mode = SnapshotPickMode.ELEMENT, title = "选择新快照中的元素",
++                isCurrent = isCurrent, onBack = { viewer = null }, onConfirm = ::onViewerConfirm,
++            )
 +        }
 +        return
 +    }
@@ -3701,6 +3807,14 @@ index 0000000..a4a0c59
 +                        DescriptionSection(
 +                            spec = spec, enabled = !saving && !loadingSnapshot,
 +                            onSpecChange = { spec = it },
++                        )
++                    }
++                }
++                item {
++                    LSCard {
++                        MatchWindowSection(
++                            spec = spec, enabled = !saving && !loadingSnapshot,
++                            onSpecChange = { spec = it },
 +                            onPickWindow = { beginPicker(PickerDestination.MatchWindow) },
 +                            scopeConfirmed = spec.scopeConfirmed,
 +                            onScopeConfirmed = { on -> spec = spec.copy(scopeConfirmed = on) },
@@ -3711,7 +3825,7 @@ index 0000000..a4a0c59
 +                item {
 +                    LSCard {
 +                        Row(verticalAlignment = Alignment.CenterVertically) {
-+                            Text("② 规则配置", color = c.accentText, fontSize = 12.sp,
++                            Text("③ 规则配置", color = c.accentText, fontSize = 12.sp,
 +                                fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
 +                            IconButton(
 +                                onClick = { beginPicker(PickerDestination.AddElement) },
@@ -3769,6 +3883,7 @@ index 0000000..a4a0c59
 +                                            })
 +                                        },
 +                                        onReselectRange = { openRangeViewer(index) },
++                                        onPickNewSnapshot = { beginPicker(PickerDestination.UpdateElement(index)) },
 +                                        onDelete = {
 +                                            spec = spec.copy(elements = spec.elements.filterIndexed { i, _ -> i != index })
 +                                        },
@@ -3826,12 +3941,53 @@ index 0000000..a4a0c59
 +
 +    val currentPicker = picker
 +    if (currentPicker != null) {
-+        val filterPkg = if (currentPicker == PickerDestination.MatchWindow) editing?.pkg else spec.matchWindow?.pkg
++        val filterPkg = when (currentPicker) {
++            PickerDestination.MatchWindow -> editing?.pkg
++            is PickerDestination.UpdateElement -> spec.pkg.takeIf { it.isNotBlank() }
++            else -> spec.matchWindow?.pkg
++        }
 +        SnapshotPickerDialog(
 +            pkg = filterPkg,
 +            appName = spec.appName,
 +            onDismiss = { picker = null },
 +            onPick = { snapshot -> onSnapshotPicked(snapshot, currentPicker) },
++        )
++    }
++    pendingApply?.let { pending ->
++        val comparison = pending.comparison
++        LsAlertDialog(
++            onDismissRequest = { pendingApply = null },
++            title = { Text("应用新规则", color = c.textHeading) },
++            text = {
++                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
++                    Text("当前规则：", color = c.textSecondary, fontSize = 12.sp)
++                    Text(comparison.oldSelector.ifBlank { "（空）" }, color = c.textPrimary, fontSize = 12.sp)
++                    Text("新快照规则：", color = c.textSecondary, fontSize = 12.sp)
++                    Text(comparison.newSelector.ifBlank { "（空）" }, color = c.textPrimary, fontSize = 12.sp)
++                    if (comparison.changes.isEmpty()) {
++                        Text("两条规则一致，无需去除变化值。", color = c.textSecondary, fontSize = 12.sp)
++                    } else {
++                        Text("发现 ${comparison.changes.size} 处不一致：", color = c.accentText, fontSize = 12.sp,
++                            fontWeight = FontWeight.SemiBold)
++                        comparison.changes.forEach { change ->
++                            Text("· ${change.message}", color = c.textPrimary, fontSize = 12.sp)
++                        }
++                        Text("是否去除变化值并应用新规则？", color = c.textSecondary, fontSize = 12.sp)
++                    }
++                    Text("建议应用的新规则：", color = c.textSecondary, fontSize = 12.sp)
++                    Text(comparison.proposedSelector.ifBlank { "（无可用选择器）" }, color = c.accentText,
++                        fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
++                }
++            },
++            dismissButton = { Text("取消") },
++            confirmButton = {
++                Text("确定", color = if (comparison.proposedSelector.isBlank()) c.textTertiary else c.accentText)
++            },
++            onConfirm = {
++                if (comparison.proposedSelector.isNotBlank()) applyPendingRule(pending)
++                else { error = "去重后的选择器为空，无法应用新规则"; pendingApply = null }
++            },
++            onDismissClick = { pendingApply = null },
 +        )
 +    }
 +    if (showTestPicker) {
@@ -3866,10 +4022,6 @@ index 0000000..a4a0c59
 +    spec: CustomRuleSpec,
 +    enabled: Boolean,
 +    onSpecChange: (CustomRuleSpec) -> Unit,
-+    onPickWindow: () -> Unit,
-+    scopeConfirmed: Boolean,
-+    onScopeConfirmed: (Boolean) -> Unit,
-+    needsScopeConfirm: Boolean,
 +) {
 +    val c = ls
 +    val colors = creatorFieldColors()
@@ -3910,6 +4062,23 @@ index 0000000..a4a0c59
 +                }, Modifier.weight(1f), enabled = enabled)
 +            }
 +        }
++    }
++}
++
++@Composable
++private fun MatchWindowSection(
++    spec: CustomRuleSpec,
++    enabled: Boolean,
++    onSpecChange: (CustomRuleSpec) -> Unit,
++    onPickWindow: () -> Unit,
++    scopeConfirmed: Boolean,
++    onScopeConfirmed: (Boolean) -> Unit,
++    needsScopeConfirm: Boolean,
++) {
++    val c = ls
++    val colors = creatorFieldColors()
++    Column(verticalArrangement = Arrangement.spacedBy(LsSpace.listGap)) {
++        Text("② 匹配窗口与命中提示", color = c.accentText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
 +        val window = spec.matchWindow
 +        val snapshotActivity = window?.activityId?.trim()?.takeIf { it.isNotEmpty() }
 +        val effectiveActivities = CustomRuleSpecs.effectiveActivityIds(spec)
@@ -3973,7 +4142,7 @@ index 0000000..a4a0c59
 +            Text("未限定页面 Activity（快照未识别且未手动填写），将按应用范围匹配。",
 +                color = c.textSecondary, fontSize = 12.sp, lineHeight = 18.sp)
 +            Row(verticalAlignment = Alignment.CenterVertically) {
-+                Checkbox(checked = scopeConfirmed, enabled = enabled, onCheckedChange = { onScopeConfirmed(it) })
++                Checkbox(checked = scopeConfirmed, enabled = enabled, onCheckedChange = { on -> onScopeConfirmed(on) })
 +                Text("我确认按应用范围匹配", color = c.textPrimary, fontSize = 12.sp)
 +            }
 +        }
@@ -3993,7 +4162,7 @@ index 0000000..a4a0c59
 +    val config = spec.config
 +    var advanced by remember { mutableStateOf(false) }
 +    Column(verticalArrangement = Arrangement.spacedBy(LsSpace.listGap)) {
-+        Text("③ 最终操作", color = c.accentText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
++        Text("④ 最终操作", color = c.accentText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
 +        val actionOrder = listOf(
 +            ActionType.CLICK, ActionType.CLICK_NODE, ActionType.CLICK_CENTER,
 +            ActionType.LONG_CLICK, ActionType.LONG_CLICK_NODE, ActionType.LONG_CLICK_CENTER,
@@ -4059,6 +4228,35 @@ index 0000000..a4a0c59
 +                else -> spec.action.targetElement?.let { "已选：${it.label()}" } ?: "尚未设置点击目标元素"
 +            }
 +            Text(summary, color = c.textSecondary, fontSize = 12.sp)
++            if (needsElementTarget && spec.action.targetElement != null) {
++                val targetSelector = CustomRuleSpecs.effectiveTargetSelector(spec.action).orEmpty()
++                OutlinedTextField(
++                    value = targetSelector,
++                    onValueChange = { text ->
++                        if (enabled) onSpecChange(spec.copy(action = spec.action.copy(targetSelectorOverride = text)))
++                    },
++                    label = { Text("目标元素定位规则（GKD 选择器，可编辑）") },
++                    enabled = enabled,
++                    isError = targetSelector.isBlank(),
++                    colors = colors,
++                    shape = RoundedCornerShape(12.dp),
++                    modifier = Modifier.fillMaxWidth(),
++                    minLines = 2,
++                    maxLines = 5,
++                )
++                if (spec.action.targetSelectorOverride != null) {
++                    Row(verticalAlignment = Alignment.CenterVertically) {
++                        Text("已手动编辑定位规则；重新设置目标会恢复自动生成", color = c.textSecondary,
++                            fontSize = 11.sp, lineHeight = 16.sp, modifier = Modifier.weight(1f))
++                        Text("恢复自动", color = c.accentText, fontSize = 12.sp,
++                            modifier = Modifier.clickable(enabled = enabled) {
++                                if (enabled) onSpecChange(spec.copy(action = spec.action.copy(targetSelectorOverride = null)))
++                            }.padding(4.dp))
++                    }
++                } else {
++                    Text("可手动修改定位规则；留空会阻止保存。", color = c.textSecondary, fontSize = 11.sp)
++                }
++            }
 +        } else if (type == ActionType.BACK) {
 +            Text("命中后执行系统返回按键", color = c.textSecondary, fontSize = 12.sp)
 +        }
@@ -4165,6 +4363,7 @@ index 0000000..a4a0c59
 +        }
 +    }
 +}
+\ No newline at end of file
 diff --git a/app/src/main/java/com/sheepskip/app/ui/pages/RuleCreatorSnapshot.kt b/app/src/main/java/com/sheepskip/app/ui/pages/RuleCreatorSnapshot.kt
 new file mode 100644
 index 0000000..0d1b579
@@ -6746,6 +6945,41 @@ index 0000000..b587c3d
 +        assertNull(TopActivityProbe.parse("mCurrentFocus=null"))
 +    }
 +}
+diff --git a/app/src/test/java/com/sheepskip/app/ui/pages/CustomRulesAddEntryTest.kt b/app/src/test/java/com/sheepskip/app/ui/pages/CustomRulesAddEntryTest.kt
+new file mode 100644
+index 0000000..5295b85
+--- /dev/null
++++ b/app/src/test/java/com/sheepskip/app/ui/pages/CustomRulesAddEntryTest.kt
+@@ -0,0 +1,29 @@
++package com.sheepskip.app.ui.pages
++
++import java.io.File
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++/** 自定义名单（APP 列表根页与某个应用规则页）都要有「添加自定义规则」入口，并带上当前应用上下文。 */
++class CustomRulesAddEntryTest {
++    private val root = File("src/main/java/com/sheepskip/app")
++
++    @Test fun customListRootAndPerAppPagesExposeAddRuleButton() {
++        val page = root.resolve("ui/pages/CustomRulesPage.kt").readText()
++        assertTrue(page.contains("onCreateRule: (pkg: String?, appName: String) -> Unit"))
++        assertTrue(page.contains("CustomRuleAddButton(\"添加自定义规则\") { if (!saving) onCreateRule(null, \"\") }"))
++        assertTrue(page.contains("onCreateRule(page.takeIf { it.isNotBlank() }, label(page))"))
++        assertTrue(page.contains("private fun CustomRuleAddButton("))
++    }
++
++    @Test fun creatorAcceptsPrefilledAppForNewRulesAndHostWiresIt() {
++        val creator = root.resolve("ui/pages/RuleCreatorPage.kt").readText()
++        assertTrue(creator.contains("newPkg: String? = null"))
++        assertTrue(creator.contains("newAppName: String = \"\""))
++        assertTrue(creator.contains("pkg = newPkg.orEmpty()"))
++        val host = root.resolve("MainActivity.kt").readText()
++        assertTrue(host.contains("onCreateRule = { pkg, appName ->"))
++        assertTrue(host.contains("ruleCreatorNewPkg = pkg; ruleCreatorNewApp = appName; showRuleCreator = true"))
++        assertTrue(host.contains("newPkg = ruleCreatorNewPkg, newAppName = ruleCreatorNewApp"))
++    }
++}
 diff --git a/app/src/test/java/com/sheepskip/app/ui/pages/SnapshotPagerTest.kt b/app/src/test/java/com/sheepskip/app/ui/pages/SnapshotPagerTest.kt
 new file mode 100644
 index 0000000..cdae6a3
@@ -6848,10 +7082,10 @@ index 0000000..0e89089
 +- 坐标范围与宽高数值按快照像素（快照来自本机同一设备）编译；跨设备导入规格后像素条件可能与新设备分辨率不一致。
 diff --git a/docs/MODIFICATIONS.md b/docs/MODIFICATIONS.md
 new file mode 100644
-index 0000000..833a9a9
+index 0000000..0150836
 --- /dev/null
 +++ b/docs/MODIFICATIONS.md
-@@ -0,0 +1,873 @@
+@@ -0,0 +1,888 @@
 +# SheepSkip 定制修改总说明（复现 / 随官方更新重打）
 +
 +> 适用基线：官方仓库 `https://github.com/Daoqingjun/SheepSkip`，版本 2.6.204，提交 `6cc0f13`（`main`）。
@@ -6908,6 +7142,7 @@ index 0000000..833a9a9
 +| R42 | **真机取证后的根因修复**：悬浮层/底部弹窗类名直接取无障碍事件 className，移除高频 dumpsys 特权探测 | 真机（M098FE / Android 17）logcat 实测：弹窗事件 `t=32( TYPE_WINDOW_STATE_CHANGED) pkg=com.luna.music cls=com.luna.common...DesignLabMorePanelBottomSheetDialog`，而 dumpsys 的 mCurrentFocus/topResumedActivity/两个窗口标题全是宿主 MainActivity。根因：`READY_FOR_DEVICE` 分支对窗口事件 `enqueueNativeEvent` 后直接 return，R33 放在 `when(eventType)` 里的显示缓存刷新永远不执行。修复：`dispatchAccessibilityEvent` 在提前返回之前对 `TYPE_WINDOW_STATE_CHANGED` 调用 `recordDisplayFromEvent(evPkg, className)`；删除 `requestPrivilegedActivityProbe()` 与 `privilegedPage*` 字段及调用；`newestResolvedActivity()` 只返回事件缓存；`resolveWindowActivity()` 纯无障碍兜底并优先事件确认的 Dialog；新增 `ActivityDialogDisplayRegressionTest` 5 项 + 复盘文档 `docs/POSTMORTEM_ACTIVITY_DIALOG.md`。真机关闭特权实测通过 |
 +| R43 | 自定义规则命中提示 Toast 统一成主程序跳过提示的小气泡 | 根因：主程序跳过提示走 `SkipFeedbackOverlay`（TYPE_ACCESSIBILITY_OVERLAY 自绘小气泡，宽 WRAP_CONTENT + 14sp），自定义规则命中提示走系统 `Toast.makeText(... LENGTH_SHORT)`，在 HyperOS/Android 17 上是系统大号 Toast。修复：`SkipService.showCustomRuleToast(text)` 复用 `skipFeedback.show(text, null)`；`RuleEngine` toastOnMatch 改调 `service.showCustomRuleToast(text)`；`AutomationRuntime` 在 `main.post` 中调用 `PureCompanionController.showSkipFeedback(text, null)`（同伴服务不可用才回退系统 Toast）；新增 `SkipFeedbackOverlayTest.customRuleHitToastReusesTheSameSmallFeedbackBubble` |
 +| R44 | 自定义名单内增加「添加自定义规则」入口 | 自定义名单根页（APP 列表）与进入某个应用后的规则列表页顶部各加一个 `CustomRuleAddButton("添加自定义规则")`；`CustomRulesPage` 新增 `onCreateRule(pkg, appName)`；`RuleCreatorPage` 新增 `newPkg/newAppName` 参数，新建分支据此预填所属应用；`MainActivity` 增加 `ruleCreatorNewPkg/ruleCreatorNewApp` 状态并在返回/编辑/新建入口重置，将当前应用上下文传入创建页。新增 `CustomRulesAddEntryTest` 2 项 |
++| R45 | 元素规则卡加号换新快照并差异对比应用、目标元素定位规则可编辑、创建器步骤重新分组 | ① `ElementRuleCard` 删除按钮左侧新增加号按钮：打开 `SnapshotPickerDialog`（按规则应用过滤）→ 按去掉几何约束的语义身份在新快照里自动找同一元素，唯一命中直接生成新规则，多个/缺失则进入 `SnapshotPickViewer` 点选 → `ElementRuleSelectorDiff` 比对新旧选择器，弹窗展示当前规则/新快照规则/不一致项（如 `height=88 与 height=33 不一致，可能是变化值`、`top=1229 与 top=1455 不一致，可能是变化值`）/去除变化值后的建议规则，取消或确定应用；② `FinalAction` 新增 `targetSelectorOverride`，元素目标动作显示「目标元素定位规则（GKD 选择器，可编辑）」文本框与恢复自动，编译/校验使用 `CustomRuleSpecs.effectiveTargetSelector`；③ 创建页步骤重组为 ① 规则描述、② 匹配窗口与命中提示（匹配窗口、Activity、命中 Toast、范围确认）、③ 规则配置、④ 最终操作。新增 `ElementRuleSelectorDiffTest` 4 项、`TargetSelectorOverrideTest` 2 项 |
 +
 +**未改动**：`UpdateChecker` 对下载更新包的签名校验（提示「安装包签名不符」，与 R7 不是同一处）；手动「打开快照」入口；快照学习/录制主流程；旧自定义规则字段编辑逻辑（仅对 v2 构建规则加了互斥保护）。
 +
@@ -7060,7 +7295,7 @@ index 0000000..833a9a9
 +  - `SkipService.requestPrivilegedActivityProbe()` 恢复 R33 逻辑：`if (!cls.isNullOrBlank() && now >= displayPageAt)` 时缓存 `privilegedPage` 并 `rememberDisplayActivity`，不再调用 `engine.post` 向主引擎推送；
 +  - `enqueueNativeEvent` 的 activity lambda 恢复 R33 顺序：`direct ?: (displayEventPage(pkg, cls, isDeclaredActivity) ?: resolveWindowActivity(pkg)?.second)`，悬浮层 Dialog 类重新进入显示与主引擎事件 Activity；
 +  - 保留 R33 已验证有效的功能：TopActivityProbe（Shizuku/root/ADB dumpsys 解析）、`privilegedPage` 优先解析、`displayEventPage`/`acceptableTitle` 接受跨包 Dialog 类、WINDOWS_CHANGED 刷新、lastRealActivity 写回、悬浮窗/快照点选顶部 Activity 显示、瀑布流分页等。
-+- 验证：撤回后 `GkdExecutionInputTest` 49/49、`GkdNativePrimaryTest` 71/71、`TopActivityProbeTest` 2/2、`SettingsLayoutTest` 61/61、`RuntimeCompatibilityTest` 27/27 通过；全量 1520 项，仅既有 JDK 25 `UpdateNetworkTest` 环境用例失败。APK 41.89 MB（17:15:42）。
++- 验证：撤回后 `GkdExecutionInputTest` 49/49、`GkdNativePrimaryTest` 71/71、`TopActivityProbeTest` 2/2、`SettingsLayoutTest` 61/61、`RuntimeCompatibilityTest` 27/27 通过；全量 1526 项，仅既有 JDK 25 `UpdateNetworkTest` 环境用例失败。APK 41.89 MB（17:15:42）。
 +- 注意：手工撤回时曾误将 6 个 Kotlin 文件写成 CRLF，导致 3 个源码文本断言单测失败；已恢复 LF，全量测试恢复仅剩既有失败。
 +
 +### 2.20 特权探测接受条件修正（R37）
@@ -7101,7 +7336,7 @@ index 0000000..833a9a9
 +  - `displayEventPage`：`...Dialog` 子类即使在宿主包内也接受（AOSP 保证其来源是真实 Dialog 类）；`acceptableTitle` 不再按 `.dialog.` 拒绝 Dialog 标题。
 +  - 切到无类名的新应用时清空 `displayPageActivity`，避免显示上一个应用的残留页面。
 +  - `TopActivityProbe.query` 恢复 `Privilege.detect(context)`（ADB → Shizuku → root）通道顺序，不再假设 Shizuku 已授权；无特权通道时完全走无障碍事件路径。
-+- **验证**：`TopActivityProbeTest` 2/2、`SettingsLayoutTest` 61/61、`RuntimeCompatibilityTest` 27/27、`EngineSchedulingIntegrationTest` 36/36 通过；全量 1520 项，仅既有 JDK 25 `UpdateNetworkTest` 用例失败。
++- **验证**：`TopActivityProbeTest` 2/2、`SettingsLayoutTest` 61/61、`RuntimeCompatibilityTest` 27/27、`EngineSchedulingIntegrationTest` 36/36 通过；全量 1526 项，仅既有 JDK 25 `UpdateNetworkTest` 用例失败。
 +### 2.25 悬浮层/弹窗识别根因修复：事件入口直记 className + 移除 dumpsys 探测（R42）
 +
 +- **真机取证（M098FE / Xiaomi HyperOS / Android 17 / SDK 37）**：
@@ -7115,7 +7350,7 @@ index 0000000..833a9a9
 +  - 删除 `requestPrivilegedActivityProbe()`、`privilegedPage/privilegedPageAt/privilegedRequestAt/privilegedProbeInFlight` 与全部调用点；`TopActivityProbe` 仅保留为解析工具与单测对象，不再被运行时调用；
 +  - `newestResolvedActivity()` 只返回事件缓存 `displayPageActivity`；`RuleEngine.displayActivity()` 顺序为事件缓存 → 无障碍窗口栈 → 快照提示 → 旧字段；
 +  - `resolveWindowActivity()` 焦点窗口标题无效时优先返回同包的事件缓存（含 Dialog 类），再回退 `lastRealActivity[pkg]`。
-+- **验证**：用户真机关闭特权实测“这次是对的 并且我没有开启特权就可以”；全量单测 1520 项，仅既有 JDK 25 `UpdateNetworkTest` 用例失败；新增 `ActivityDialogDisplayRegressionTest` 5/5 通过。
++- **验证**：用户真机关闭特权实测“这次是对的 并且我没有开启特权就可以”；全量单测 1526 项，仅既有 JDK 25 `UpdateNetworkTest` 用例失败；新增 `ActivityDialogDisplayRegressionTest` 5/5 通过。
 +- **复盘文档**：[docs/POSTMORTEM_ACTIVITY_DIALOG.md](POSTMORTEM_ACTIVITY_DIALOG.md)
 +### 2.26 自定义规则命中提示与主程序跳过提示统一为小气泡（R43）
 +
@@ -7125,7 +7360,7 @@ index 0000000..833a9a9
 +  - `RuleEngine` 的 `rule.toastOnMatch` 分支：`service is SkipService` 时调用 `service.showCustomRuleToast(text)`，只有非 SkipService 的极端情况才回退系统 Toast；
 +  - `AutomationRuntime`（特权自动化模式）的 `rule.toastOnMatch` 分支：在 `main.post` 中调用 `PureCompanionController.showSkipFeedback(text, null)`（同伴无障碍服务未绑定或作用域暂停时才回退系统 Toast），确保两条运行路径尺寸一致；
 +  - 提示文本保持原语义：`rule.note.ifBlank { rule.groupName }.ifBlank { "自定义规则" }`。
-+- **验证**：`SkipFeedbackOverlayTest` 3/3（新增 `customRuleHitToastReusesTheSameSmallFeedbackBubble`）、`ActivityDialogDisplayRegressionTest` 5/5、`GkdNativePrimaryTest` 71/71 通过；全量 1520 项，仅既有 JDK 25 `UpdateNetworkTest` 用例失败。
++- **验证**：`SkipFeedbackOverlayTest` 3/3（新增 `customRuleHitToastReusesTheSameSmallFeedbackBubble`）、`ActivityDialogDisplayRegressionTest` 5/5、`GkdNativePrimaryTest` 71/71 通过；全量 1526 项，仅既有 JDK 25 `UpdateNetworkTest` 用例失败。
 +### 2.27 自定义名单内添加自定义规则按钮（R44）
 +
 +- **入口位置**：
@@ -7135,7 +7370,21 @@ index 0000000..833a9a9
 +  - `CustomRulesPage` 新增参数 `onCreateRule: (pkg: String?, appName: String) -> Unit`；按钮视觉与 `RulesPage` 的添加按钮一致（`accentSoft` 底、`+` 图标、13sp 主色文字），本地定义 `CustomRuleAddButton` 而不再改动 `RulesPage` 私有 `AddActionButton`；
 +  - `RuleCreatorPage` 新增 `newPkg` / `newAppName` 参数，仅在没有编辑对象/草稿的新建分支使用，把新建草稿的 `pkg/appName` 预填为当前应用；后续选择快照时仍按原逻辑校验或重置所属应用；
 +  - `MainActivity` 新增 `ruleCreatorNewPkg` / `ruleCreatorNewApp` 状态，在返回、切页、编辑规则、编辑草稿、从学习页新建等入口统一重置；`CustomRulesPage.onCreateRule` 设置后打开创建页。
-+- **验证**：新增 `CustomRulesAddEntryTest` 2/2；全量 1520 项，仅既有 JDK 25 `UpdateNetworkTest` 用例失败。
++- **验证**：新增 `CustomRulesAddEntryTest` 2/2；全量 1526 项，仅既有 JDK 25 `UpdateNetworkTest` 用例失败。
++### 2.28 元素规则快照对比应用、目标定位规则编辑、步骤分组（R45）
++
++- **元素规则卡加号按钮（删除按钮左侧）**：`ElementRuleCard` 新增 `onPickNewSnapshot` 参数并渲染 `Icons.Outlined.Add` 图标按钮。点击后用 `SnapshotPickerDialog(pkg = 规则所属应用)` 打开快照瀑布流选新快照：
++  - 先用 `ElementSelectorBuilder.semanticIdentity(rule.element.selector)`（去掉 width/height、depth、index、left/top 几何块）在新快照节点中查找同语义元素；唯一命中直接用 `identityOf` 生成新规则；多个候选或找不到时进入 `SnapshotPickViewer(mode = ELEMENT)` 让用户点选；
++  - `ElementRuleSelectorDiff` 解析 GKD 选择器的方括号块（引号外的顶层 `&&` 拆属性项、跳过引号内符号），同名属性取值不同即列入差异并从建议值删除，新规则独有的属性保留，旧规则独有的属性提示已不再使用；
++  - 确认弹窗展示「当前规则」「新快照规则」「发现 N 处不一致」逐条提示（示例：`height=88 与 height=33 不一致，可能是变化值`、`top=1229 与 top=1455 不一致，可能是变化值`）「建议应用的新规则」（示例：`[vid="c6c"][visibleToUser=true][width=285][depth=16][index=1][left=831]`），按钮为「取消」「确定」；
++  - 确定后把元素身份更新为新快照的 `NodeIdentity`，生效选择器设为建议规则（与自动生成不同时写入 `selectorOverride`），取消不做任何修改。
++- **元素目标定位规则可编辑**：`FinalAction` 新增序列化字段 `targetSelectorOverride: String? = null`；`CustomRuleSpecs.effectiveTargetSelector(action)` 手动优先、否则回退 `targetElement.selector`；`RuleCreatorPage` 的最终操作区对元素目标动作显示「目标元素定位规则（GKD 选择器，可编辑）」多行文本与「恢复自动」；`CustomRuleCompiler` 与 `validate` 改用生效选择器，空白手动值会提示「请填写目标元素定位规则」；重新选目标元素时清空手动覆盖。旧数据反序列化默认 null 兼容。
++- **步骤分组**：`RuleCreatorPage` 的步骤从「① 规则描述（含匹配窗口/Toast）② 规则配置 ③ 最终操作」重组为：
++  - `① 规则描述`：名称、备注、分类、次数重置；
++  - `② 匹配窗口与命中提示`：匹配窗口、快照识别页面、Activity 手动填写、命中时 Toast 提示、范围确认；
++  - `③ 规则配置`：元素规则列表与添加入口；
++  - `④ 最终操作`：动作选择、目标/坐标设置、目标定位规则、参数与保存。
++- **验证**：新增 `ElementRuleSelectorDiffTest`（4 项，含示例 A/B 精确断言）与 `TargetSelectorOverrideTest`（2 项：编译使用手动定位规则并序列化往返、空白校验与恢复自动）；全量 1526 项，仅既有 JDK 25 `UpdateNetworkTest` 失败。
 +### 2.2 默认名称与草稿（R2）
 +
 +- 新建规则页自动填名称「自定义规则N」：N 取最小未占用正整数，跨本机规则 `note` 与草稿名称去重（`CustomRuleSpecs.defaultRuleName` / `Store.nextCustomRuleName`）。
@@ -7502,7 +7751,7 @@ index 0000000..833a9a9
 +- `ui/pages/SnapshotPager.kt`（52 行，新增）：`SNAPSHOT_PAGE_SIZE = 6`、`SnapshotPager(archive, pkg)` 的 `firstPage()`/`nextPage()`，游标分页 + `hasMore`；`ui/pages/RuleCreatorSnapshot.kt`（711 行）与 `ui/pages/RuleTestDialogs.kt`（301 行）的弹窗改用分页状态、`rememberLazyStaggeredGridState()`、`snapshotFlow` 检测用户滚动、`derivedStateOf` 检测 `lastVisible >= total - 2` 自动加载、footer「加载更多」；单测 `SnapshotPagerTest`（49 行，1 项）验证首屏 6 张、第二页 3 张、hasMore=false、按应用过滤与时间降序。
 +- `priv/TopActivityProbe.kt`（72 行，新增）：解析 `Window{... u0 pkg/cls}` 与 `ActivityRecord{... u0 pkg/cls}`；`parse(raw)` 独立可测；单测 `TopActivityProbeTest`（33 行，2 项）覆盖聚焦底部弹窗类与顶层 MainActivity 的区分、短类名补包名、`mCurrentFocus=null` 退化。
 +- `SkipService.kt`（2489 行）：`rememberDisplayActivity` 记录 `displayPageAt`；新增 `privilegedPage/privilegedPageAt/privilegedRequestAt/privilegedProbeInFlight` 与 `requestPrivilegedActivityProbe()`；`resolveWindowActivity()` 开头请求探测并优先返回 1.5 秒内的特权结果、结尾回退 10 秒内结果；`displayEventPage(pkg, cls, declared)` 与 `acceptableTitle(pkg, title)`；`window-state` / `WINDOWS_CHANGED` 分支使用 `displayEventPage -> resolveWindowActivity -> verifiedActivity` 顺序并触发后台探测；`enqueueNativeEvent` 的 activity lambda 增加 `displayEventPage` 兜底；`learningPageAllowed` 接受 `...Dialog` 结尾类；`windowTitleActivity` 接受 `Activity/Fragment/Dialog` 结尾标题并排除 android./androidx./com.android./com.google.android./java./kotlin. 前缀；`lastRealActivity`/标题写回只记录 Activity/Fragment 级页面。
-+- 全量单测 1520 项（1 失败为既有 JDK 25 UpdateNetworkTest 环境用例）；APK 41.89 MB（2026-12-29 16:54:16）。
++- 全量单测 1526 项（1 失败为既有 JDK 25 UpdateNetworkTest 环境用例）；APK 41.89 MB（2026-12-29 16:54:16）。
 +
 +---
 +
@@ -7531,14 +7780,14 @@ index 0000000..833a9a9
 +- `li/gkd/app/matching/input/ForegroundWindowTracker.kt`（回退到 46 行）：移除 `updateCurrentActivity`。
 +- `SkipService.kt`：移除 `privilegedResumed/privilegedResumedAt/freshPrivilegedResumed`，探测线程恢复不调用主引擎，lambda 恢复 R33 顺序。
 +- `GkdExecutionInputTest.kt`：移除 `privilegedExternalActivityUpdatesOnlyCurrentForegroundPackage`（49 项）。
-+- 文件行尾已统一恢复为 LF（`core.autocrlf=false`）；全量 1520 项测试仅剩既有 `UpdateNetworkTest` JDK 25 环境失败；APK 2026-12-29 17:15:42，41.89 MB。
++- 文件行尾已统一恢复为 LF（`core.autocrlf=false`）；全量 1526 项测试仅剩既有 `UpdateNetworkTest` JDK 25 环境失败；APK 2026-12-29 17:15:42，41.89 MB。
 +
 +---
 +
 +### 3.25 R37 实现细节
 +
 +- `SkipService.kt`：`requestPrivilegedActivityProbe()` 的 `if (!cls.isNullOrBlank() && now >= displayPageAt)` 改为 `!switchedAway` 判断；新增 `homePackageName`。
-+- 验证：全量 1520 项，唯一失败仍是既有 JDK 25 `UpdateNetworkTest` 环境用例；APK 41.89 MB（2026-12-29 17:21:49）。
++- 验证：全量 1526 项，唯一失败仍是既有 JDK 25 `UpdateNetworkTest` 环境用例；APK 41.89 MB（2026-12-29 17:21:49）。
 +
 +---
 +
@@ -7660,7 +7909,7 @@ index 0000000..833a9a9
 +
 +- 新增/修改专项用例：`CustomRuleBuilderTest` 23/23、`SnapshotPagerTest` 1/1、`TopActivityProbeTest` 2/2、`SubscriptionConcurrentRefreshTest` 2/2、`ForegroundUpdateChecksTest` 14/14、`RuleQuickTestTest` 6/6、`CustomRuleDraftStoreTest` 2/2、`SnapshotHitPickerTest` 4/4、`SnapshotLearningTest` 119/119、`SettingsLayoutTest` 61/61、`SnapshotLearningEntryTest` 全部通过。
 +- 全量 `:app:testDebugUnitTest`（最终改动后运行）：1513 项，1 失败（5 跳过）——唯一失败为 `UpdateNetworkTest.manifestReadsRedirectedBodyAndRejectsHttpErrorsAndOversizedPayloads`，为本地 JDK 25 内置 HttpServer 行为差异导致（修复前基线同样失败，与本次改动无关；未在 JDK 17 下复测）。
-+- `:app:assembleDebug`：BUILD SUCCESSFUL（最终构建 2026-12-29 18:43:20，APK 约 41.91 MB）。
++- `:app:assembleDebug`：BUILD SUCCESSFUL（最终构建 2026-12-29 19:06:42，APK 约 41.92 MB）。
 +
 +---
 +

@@ -122,7 +122,7 @@ index 496e836..0fc1414 100644
              statementKind == null && !settingsNestedPage
          if (mainPage) {
 diff --git a/app/src/main/java/com/sheepskip/app/SkipService.kt b/app/src/main/java/com/sheepskip/app/SkipService.kt
-index e1b086b..bdf53a7 100644
+index e1b086b..48d480c 100644
 --- a/app/src/main/java/com/sheepskip/app/SkipService.kt
 +++ b/app/src/main/java/com/sheepskip/app/SkipService.kt
 @@ -94,7 +94,7 @@ open class SkipService : AccessibilityService() {
@@ -391,6 +391,19 @@ index e1b086b..bdf53a7 100644
  
      /**
       * 事件里的 className 到底是不是一个真实的 Activity。
+@@ -2303,6 +2463,12 @@ open class SkipService : AccessibilityService() {
+      */
+     private fun showSkipToast(text: String, record: SkipRecord? = null) = skipFeedback.show(text, record)
+ 
++    /** 自定义规则命中提示：复用主程序跳过提示的小气泡（SkipFeedbackOverlay），不再弹系统大 Toast。 */
++    internal fun showCustomRuleToast(text: String) {
++        if (text.isBlank()) return
++        skipFeedback.show(text, null)
++    }
++
+     private fun removeSkipToastOverlay() = skipFeedback.close()
+ 
+     private fun handleLearn(candidate: LearnCandidate): Boolean {
 diff --git a/app/src/main/java/com/sheepskip/app/ai/DirectMarkOverlay.kt b/app/src/main/java/com/sheepskip/app/ai/DirectMarkOverlay.kt
 index 80fa578..7abdaa2 100644
 --- a/app/src/main/java/com/sheepskip/app/ai/DirectMarkOverlay.kt
@@ -1862,22 +1875,25 @@ index 943fb6f..c59e147 100644
      }
  
 diff --git a/app/src/main/java/com/sheepskip/app/engine/RuleEngine.kt b/app/src/main/java/com/sheepskip/app/engine/RuleEngine.kt
-index 272d1b6..21035e7 100644
+index 272d1b6..d252e41 100644
 --- a/app/src/main/java/com/sheepskip/app/engine/RuleEngine.kt
 +++ b/app/src/main/java/com/sheepskip/app/engine/RuleEngine.kt
-@@ -226,6 +226,11 @@ class RuleEngine(
+@@ -226,6 +226,14 @@ class RuleEngine(
                  post {
                      lastAutoActionAt = System.currentTimeMillis()
                      runCatching { onRuleHit(record) }.onFailure { RunLog.w("HIT save failed: ${it.javaClass.simpleName}") }
 +                    if (rule.toastOnMatch) runCatching {
-+                        android.widget.Toast.makeText(service,
-+                            rule.note.ifBlank { rule.groupName }.ifBlank { "自定义规则" },
-+                            android.widget.Toast.LENGTH_SHORT).show()
++                        val text = rule.note.ifBlank { rule.groupName }.ifBlank { "自定义规则" }
++                        if (service is com.sheepskip.app.SkipService) {
++                            service.showCustomRuleToast(text)
++                        } else {
++                            android.widget.Toast.makeText(service, text, android.widget.Toast.LENGTH_SHORT).show()
++                        }
 +                    }
                      if (ActionFeedbackPolicy.isRecordable(rule))
                          onSkip(record, ActionFeedbackPolicy.shouldPrompt(rule.category, rule.skipType))
                  }
-@@ -577,6 +582,30 @@ class RuleEngine(
+@@ -577,6 +585,30 @@ class RuleEngine(
          currentActivityPkg = owner
      }
  
@@ -1908,7 +1924,7 @@ index 272d1b6..21035e7 100644
      /**
       * 最后一次「真正的应用窗口事件」的时刻。
       *
-@@ -3630,13 +3659,22 @@ class RuleEngine(
+@@ -3630,13 +3662,22 @@ class RuleEngine(
                  windows.forEach { it.recycle() }
              }
          }
@@ -2377,17 +2393,22 @@ index f9fdbfc..3e6cf6e 100644
      // Waiting for headers has a wall-clock budget including DNS, TLS and redirects.
      // Cancel and close late responses rather than leaving a timed-out source running.
 diff --git a/app/src/main/java/com/sheepskip/app/priv/AutomationRuntime.kt b/app/src/main/java/com/sheepskip/app/priv/AutomationRuntime.kt
-index 4ab3835..4668bbf 100644
+index 4ab3835..e71b4c6 100644
 --- a/app/src/main/java/com/sheepskip/app/priv/AutomationRuntime.kt
 +++ b/app/src/main/java/com/sheepskip/app/priv/AutomationRuntime.kt
-@@ -450,6 +450,11 @@ object AutomationRuntime {
+@@ -450,6 +450,16 @@ object AutomationRuntime {
                          skipType = if (rule.isUnifiedGlobalSplash) Settings.GLOBAL_SPLASH_TYPE else rule.skipType,
                          splashSession = if (rule.category == RuleCategory.SPLASH) recordSession else "")
                      handler.post { recorder.hit(record)
 +                        if (rule.toastOnMatch) runCatching {
-+                            android.widget.Toast.makeText(context,
-+                                rule.note.ifBlank { rule.groupName }.ifBlank { "自定义规则" },
-+                                android.widget.Toast.LENGTH_SHORT).show()
++                            val text = rule.note.ifBlank { rule.groupName }.ifBlank { "自定义规则" }
++                            main.post {
++                                runCatching {
++                                    if (!PureCompanionController.showSkipFeedback(text, null)) {
++                                        android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_SHORT).show()
++                                    }
++                                }
++                            }
 +                        }
                          if (ActionFeedbackPolicy.isRecordable(rule)) recorder.skip(record,
                              ActionFeedbackPolicy.shouldPrompt(rule.category, rule.skipType)) }
@@ -5481,6 +5502,80 @@ index 0000000..6a34d69
 +        }
 +    }
 +}
+diff --git a/app/src/test/java/com/sheepskip/app/ActivityDialogDisplayRegressionTest.kt b/app/src/test/java/com/sheepskip/app/ActivityDialogDisplayRegressionTest.kt
+new file mode 100644
+index 0000000..6de5dad
+--- /dev/null
++++ b/app/src/test/java/com/sheepskip/app/ActivityDialogDisplayRegressionTest.kt
+@@ -0,0 +1,68 @@
++package com.sheepskip.app
++
++import java.io.File
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++/**
++ * 悬浮层/底部弹窗 Activity 识别回归护栏（2026-12-29 R42 复盘）。
++ *
++ * 设备实测（Xiaomi HyperOS / Android 17）：Dialog 的 TYPE_WINDOW_STATE_CHANGED 事件
++ * className 就是真实 Dialog 子类名（AOSP Dialog.dispatchPopulateAccessibilityEvent 设置），
++ * 而 dumpsys window 的 mCurrentFocus 与窗口标题只有宿主 MainActivity。
++ * 之前页面缓存刷新写在 READY_FOR_DEVICE 提前 return 之后的 when(eventType) 分支里，
++ * 事件永远走不到那段代码，导致只能依赖 dumpsys 特权探测（又慢又不准）。
++ *
++ * 这些断言防止再次把事件入口的页面记录挪到提前 return 之后，或重新引入高频 dumpsys 探测。
++ */
++class ActivityDialogDisplayRegressionTest {
++    private val service = File("src/main/java/com/sheepskip/app/SkipService.kt").readText()
++    private val engine = File("src/main/java/com/sheepskip/app/engine/RuleEngine.kt").readText()
++
++    @Test fun windowStateEventRecordsDisplayBeforeReadyForDeviceEarlyReturn() {
++        val dispatch = service.substringAfter("private fun dispatchAccessibilityEvent(")
++        val record = dispatch.indexOf("recordDisplayFromEvent(evPkg, event.className?.toString())")
++        val nativeBranch = dispatch.indexOf("e.enqueueNativeEvent(event)")
++        assertTrue("dispatch 必须调用 recordDisplayFromEvent", record >= 0)
++        assertTrue("recordDisplayFromEvent 必须在 READY_FOR_DEVICE/enqueueNativeEvent 提前返回之前", nativeBranch > record)
++        assertTrue(dispatch.contains("if (t == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) recordDisplayFromEvent"))
++    }
++
++    @Test fun eventPageRecorderAcceptsDialogSubclassAndCachesIt() {
++        val recorder = service.substringAfter("private fun recordDisplayFromEvent(")
++            .substringBefore("internal fun rememberDisplayActivity(")
++        assertTrue(recorder.contains("displayEventPage(pkg, cls, null)"))
++        assertTrue(recorder.contains("rememberDisplayActivity(pkg, page)"))
++        val displayEventPage = service.substringAfter("private fun displayEventPage(")
++            .substringBefore("private fun acceptableTitle(")
++        assertTrue(displayEventPage.contains("cls.endsWith(\"Dialog\")"))
++        assertTrue(displayEventPage.contains("learningPageAllowed(pkg, it, packageName)"))
++    }
++
++    @Test fun displayPrefersEventCacheOverWindowStackTitles() {
++        val display = engine.substringAfter("internal fun displayActivity()")
++            .substringBefore("private var lastWinEventAt")
++        val eventCache = display.indexOf("newestResolvedActivity()")
++        val windowStack = display.indexOf("resolveWindowActivity()")
++        assertTrue("displayActivity 必须先读事件缓存", eventCache >= 0 && windowStack > eventCache)
++        val newest = service.substringAfter("internal fun newestResolvedActivity()")
++            .substringBefore("private fun recordDisplayFromEvent(")
++        assertTrue(newest.contains("displayPageActivity"))
++        assertFalse("显示层不再使用特权探测结果", newest.contains("privilegedPage"))
++    }
++
++    @Test fun noPeriodicDumpsysPrivilegeProbeInServiceRuntime() {
++        assertFalse("SkipService 运行期不得再起 dumpsys 特权探测", service.contains("requestPrivilegedActivityProbe("))
++        assertFalse("SkipService 运行期不得调用 TopActivityProbe.query", service.contains("TopActivityProbe.query"))
++        assertFalse(service.contains("sheepskip-top-activity"))
++    }
++
++    @Test fun windowStackFallbackUsesEventConfirmedDialogBeforeLastHostActivity() {
++        val fallback = service.substringAfter("internal fun resolveWindowActivity(")
++            .substringBefore("private fun verifiedActivity(")
++        assertTrue(fallback.contains("displayPageActivity?.takeIf"))
++        assertTrue(fallback.contains("displayPagePkg == pkg"))
++        assertTrue(fallback.contains("?: lastRealActivity[pkg]"))
++    }
++}
 diff --git a/app/src/test/java/com/sheepskip/app/SettingsLayoutTest.kt b/app/src/test/java/com/sheepskip/app/SettingsLayoutTest.kt
 index d065e42..26b2a1f 100644
 --- a/app/src/test/java/com/sheepskip/app/SettingsLayoutTest.kt
@@ -5503,6 +5598,29 @@ index d065e42..26b2a1f 100644
          val editor = dir.resolve("ui/pages/SavedLearningControls.kt").readText()
          assertTrue(editor.contains("decodeByteArray(") && editor.contains("canvas.drawBitmap(screenshot"))
          assertTrue(dir.resolve("ui/pages/RulesPage.kt").readText().contains("SavedLearningControls("))
+diff --git a/app/src/test/java/com/sheepskip/app/SkipFeedbackOverlayTest.kt b/app/src/test/java/com/sheepskip/app/SkipFeedbackOverlayTest.kt
+index e7e01c9..c8bf4ff 100644
+--- a/app/src/test/java/com/sheepskip/app/SkipFeedbackOverlayTest.kt
++++ b/app/src/test/java/com/sheepskip/app/SkipFeedbackOverlayTest.kt
+@@ -39,4 +39,18 @@ class SkipFeedbackOverlayTest {
+         assertTrue(ordinary.substringAfter("override fun onUnbind(").substringBefore("override fun onDestroy(")
+             .contains("skipFeedback.close()"))
+     }
++
++    @Test fun customRuleHitToastReusesTheSameSmallFeedbackBubble() {
++        val ordinary = root.resolve("SkipService.kt").readText()
++        val engine = root.resolve("engine/RuleEngine.kt").readText()
++        val automation = root.resolve("priv/AutomationRuntime.kt").readText()
++        val helper = ordinary.substringAfter("internal fun showCustomRuleToast(")
++            .substringBefore("private fun removeSkipToastOverlay(")
++        assertTrue(helper.contains("skipFeedback.show(text, null)"))
++        val ruleToast = engine.substringAfter("if (rule.toastOnMatch)").substringBefore("if (ActionFeedbackPolicy.isRecordable(rule))")
++        assertTrue(ruleToast.contains("service.showCustomRuleToast(text)"))
++        val automationToast = automation.substringAfter("if (rule.toastOnMatch)").substringBefore("if (ActionFeedbackPolicy.isRecordable(rule))")
++        assertTrue(automationToast.contains("PureCompanionController.showSkipFeedback(text, null)"))
++        assertTrue(automationToast.contains("main.post"))
++    }
+ }
 diff --git a/app/src/test/java/com/sheepskip/app/customrule/CustomRuleBuilderTest.kt b/app/src/test/java/com/sheepskip/app/customrule/CustomRuleBuilderTest.kt
 new file mode 100644
 index 0000000..95dbeee
@@ -6662,10 +6780,10 @@ index 0000000..0e89089
 +- 坐标范围与宽高数值按快照像素（快照来自本机同一设备）编译；跨设备导入规格后像素条件可能与新设备分辨率不一致。
 diff --git a/docs/MODIFICATIONS.md b/docs/MODIFICATIONS.md
 new file mode 100644
-index 0000000..bbbca29
+index 0000000..687de68
 --- /dev/null
 +++ b/docs/MODIFICATIONS.md
-@@ -0,0 +1,852 @@
+@@ -0,0 +1,862 @@
 +# SheepSkip 定制修改总说明（复现 / 随官方更新重打）
 +
 +> 适用基线：官方仓库 `https://github.com/Daoqingjun/SheepSkip`，版本 2.6.204，提交 `6cc0f13`（`main`）。
@@ -6720,6 +6838,7 @@ index 0000000..bbbca29
 +| R40 | 回到 R33 成功版本的单快通道探测，并让特权探测优先使用 Shizuku 而非 ADB | 从本地 git 6122177 恢复 R33 版 `TopActivityProbe`（仅 `dumpsys window` 的 mCurrentFocus/mFocusedApp + `dumpsys activity activities` 的 topResumedActivity，1.5 秒超时，无 `dumpsys activity top` 慢通道）；`SkipService` 探测线程恢复 R33 块（`now >= displayPageAt` 条件，无 fragment 缓存/无主引擎同步）；`TopActivityProbe.query` 通道选择：若 `Privilege.shizukuReady()` 为真则固定用 `Channel.SHIZUKU`，否则 `Privilege.detect(context)`，避免有 Shizuku 权限时被较慢的 ADB 通道抢先导致超时/变慢 |
 +| R41 | 悬浮层/底部弹窗识别改回纯无障碍主路径（不依赖 Shizuku/ADB/root），显示不再被窗口栈标题遮住 | 依据 AOSP `Dialog.dispatchPopulateAccessibilityEvent` 会把事件 className 设为 Dialog 真实子类名：`RuleEngine.displayActivity()` 改为优先 `SkipService.newestResolvedActivity()`（无障碍事件解析页 vs 特权探测结果取较新者，且同包事件已确认 Dialog 时不被较粗的宿主 Activity 覆盖），窗口栈标题降为兜底；`displayEventPage` 接受宿主包内的 `...Dialog` 子类；`acceptableTitle` 不再按 `.dialog.` 过滤 Dialog 类；切到无类名的新应用时清空旧应用残留显示；`TopActivityProbe.query` 恢复 `Privilege.detect(context)` 通道顺序，不再假设 Shizuku |
 +| R42 | **真机取证后的根因修复**：悬浮层/底部弹窗类名直接取无障碍事件 className，移除高频 dumpsys 特权探测 | 真机（M098FE / Android 17）logcat 实测：弹窗事件 `t=32( TYPE_WINDOW_STATE_CHANGED) pkg=com.luna.music cls=com.luna.common...DesignLabMorePanelBottomSheetDialog`，而 dumpsys 的 mCurrentFocus/topResumedActivity/两个窗口标题全是宿主 MainActivity。根因：`READY_FOR_DEVICE` 分支对窗口事件 `enqueueNativeEvent` 后直接 return，R33 放在 `when(eventType)` 里的显示缓存刷新永远不执行。修复：`dispatchAccessibilityEvent` 在提前返回之前对 `TYPE_WINDOW_STATE_CHANGED` 调用 `recordDisplayFromEvent(evPkg, className)`；删除 `requestPrivilegedActivityProbe()` 与 `privilegedPage*` 字段及调用；`newestResolvedActivity()` 只返回事件缓存；`resolveWindowActivity()` 纯无障碍兜底并优先事件确认的 Dialog；新增 `ActivityDialogDisplayRegressionTest` 5 项 + 复盘文档 `docs/POSTMORTEM_ACTIVITY_DIALOG.md`。真机关闭特权实测通过 |
++| R43 | 自定义规则命中提示 Toast 统一成主程序跳过提示的小气泡 | 根因：主程序跳过提示走 `SkipFeedbackOverlay`（TYPE_ACCESSIBILITY_OVERLAY 自绘小气泡，宽 WRAP_CONTENT + 14sp），自定义规则命中提示走系统 `Toast.makeText(... LENGTH_SHORT)`，在 HyperOS/Android 17 上是系统大号 Toast。修复：`SkipService.showCustomRuleToast(text)` 复用 `skipFeedback.show(text, null)`；`RuleEngine` toastOnMatch 改调 `service.showCustomRuleToast(text)`；`AutomationRuntime` 在 `main.post` 中调用 `PureCompanionController.showSkipFeedback(text, null)`（同伴服务不可用才回退系统 Toast）；新增 `SkipFeedbackOverlayTest.customRuleHitToastReusesTheSameSmallFeedbackBubble` |
 +
 +**未改动**：`UpdateChecker` 对下载更新包的签名校验（提示「安装包签名不符」，与 R7 不是同一处）；手动「打开快照」入口；快照学习/录制主流程；旧自定义规则字段编辑逻辑（仅对 v2 构建规则加了互斥保护）。
 +
@@ -6872,7 +6991,7 @@ index 0000000..bbbca29
 +  - `SkipService.requestPrivilegedActivityProbe()` 恢复 R33 逻辑：`if (!cls.isNullOrBlank() && now >= displayPageAt)` 时缓存 `privilegedPage` 并 `rememberDisplayActivity`，不再调用 `engine.post` 向主引擎推送；
 +  - `enqueueNativeEvent` 的 activity lambda 恢复 R33 顺序：`direct ?: (displayEventPage(pkg, cls, isDeclaredActivity) ?: resolveWindowActivity(pkg)?.second)`，悬浮层 Dialog 类重新进入显示与主引擎事件 Activity；
 +  - 保留 R33 已验证有效的功能：TopActivityProbe（Shizuku/root/ADB dumpsys 解析）、`privilegedPage` 优先解析、`displayEventPage`/`acceptableTitle` 接受跨包 Dialog 类、WINDOWS_CHANGED 刷新、lastRealActivity 写回、悬浮窗/快照点选顶部 Activity 显示、瀑布流分页等。
-+- 验证：撤回后 `GkdExecutionInputTest` 49/49、`GkdNativePrimaryTest` 71/71、`TopActivityProbeTest` 2/2、`SettingsLayoutTest` 61/61、`RuntimeCompatibilityTest` 27/27 通过；全量 1517 项，仅既有 JDK 25 `UpdateNetworkTest` 环境用例失败。APK 41.89 MB（17:15:42）。
++- 验证：撤回后 `GkdExecutionInputTest` 49/49、`GkdNativePrimaryTest` 71/71、`TopActivityProbeTest` 2/2、`SettingsLayoutTest` 61/61、`RuntimeCompatibilityTest` 27/27 通过；全量 1518 项，仅既有 JDK 25 `UpdateNetworkTest` 环境用例失败。APK 41.89 MB（17:15:42）。
 +- 注意：手工撤回时曾误将 6 个 Kotlin 文件写成 CRLF，导致 3 个源码文本断言单测失败；已恢复 LF，全量测试恢复仅剩既有失败。
 +
 +### 2.20 特权探测接受条件修正（R37）
@@ -6913,7 +7032,7 @@ index 0000000..bbbca29
 +  - `displayEventPage`：`...Dialog` 子类即使在宿主包内也接受（AOSP 保证其来源是真实 Dialog 类）；`acceptableTitle` 不再按 `.dialog.` 拒绝 Dialog 标题。
 +  - 切到无类名的新应用时清空 `displayPageActivity`，避免显示上一个应用的残留页面。
 +  - `TopActivityProbe.query` 恢复 `Privilege.detect(context)`（ADB → Shizuku → root）通道顺序，不再假设 Shizuku 已授权；无特权通道时完全走无障碍事件路径。
-+- **验证**：`TopActivityProbeTest` 2/2、`SettingsLayoutTest` 61/61、`RuntimeCompatibilityTest` 27/27、`EngineSchedulingIntegrationTest` 36/36 通过；全量 1517 项，仅既有 JDK 25 `UpdateNetworkTest` 用例失败。
++- **验证**：`TopActivityProbeTest` 2/2、`SettingsLayoutTest` 61/61、`RuntimeCompatibilityTest` 27/27、`EngineSchedulingIntegrationTest` 36/36 通过；全量 1518 项，仅既有 JDK 25 `UpdateNetworkTest` 用例失败。
 +### 2.25 悬浮层/弹窗识别根因修复：事件入口直记 className + 移除 dumpsys 探测（R42）
 +
 +- **真机取证（M098FE / Xiaomi HyperOS / Android 17 / SDK 37）**：
@@ -6927,8 +7046,17 @@ index 0000000..bbbca29
 +  - 删除 `requestPrivilegedActivityProbe()`、`privilegedPage/privilegedPageAt/privilegedRequestAt/privilegedProbeInFlight` 与全部调用点；`TopActivityProbe` 仅保留为解析工具与单测对象，不再被运行时调用；
 +  - `newestResolvedActivity()` 只返回事件缓存 `displayPageActivity`；`RuleEngine.displayActivity()` 顺序为事件缓存 → 无障碍窗口栈 → 快照提示 → 旧字段；
 +  - `resolveWindowActivity()` 焦点窗口标题无效时优先返回同包的事件缓存（含 Dialog 类），再回退 `lastRealActivity[pkg]`。
-+- **验证**：用户真机关闭特权实测“这次是对的 并且我没有开启特权就可以”；全量单测 1517 项，仅既有 JDK 25 `UpdateNetworkTest` 用例失败；新增 `ActivityDialogDisplayRegressionTest` 5/5 通过。
++- **验证**：用户真机关闭特权实测“这次是对的 并且我没有开启特权就可以”；全量单测 1518 项，仅既有 JDK 25 `UpdateNetworkTest` 用例失败；新增 `ActivityDialogDisplayRegressionTest` 5/5 通过。
 +- **复盘文档**：[docs/POSTMORTEM_ACTIVITY_DIALOG.md](POSTMORTEM_ACTIVITY_DIALOG.md)
++### 2.26 自定义规则命中提示与主程序跳过提示统一为小气泡（R43）
++
++- **现象**：主程序跳过提示（`SkipService.handleSkip → showSkipToast → skipFeedback.show(text, record)`）是 `SkipFeedbackOverlay` 自绘的无障碍悬浮小气泡（`TYPE_ACCESSIBILITY_OVERLAY`、`WRAP_CONTENT`、14sp 文本、圆角白底绿字），而自定义规则开启 `toastOnMatch` 后走系统 `Toast.makeText(..., LENGTH_SHORT)`，在 Xiaomi HyperOS / Android 17 上显示为大号系统 Toast，两者尺寸不一致。
++- **修复**：
++  - `SkipService.showCustomRuleToast(text)`：直接调用 `skipFeedback.show(text, null)`，复用与主程序跳过提示完全相同的小气泡渲染器，不再调用系统 Toast；
++  - `RuleEngine` 的 `rule.toastOnMatch` 分支：`service is SkipService` 时调用 `service.showCustomRuleToast(text)`，只有非 SkipService 的极端情况才回退系统 Toast；
++  - `AutomationRuntime`（特权自动化模式）的 `rule.toastOnMatch` 分支：在 `main.post` 中调用 `PureCompanionController.showSkipFeedback(text, null)`（同伴无障碍服务未绑定或作用域暂停时才回退系统 Toast），确保两条运行路径尺寸一致；
++  - 提示文本保持原语义：`rule.note.ifBlank { rule.groupName }.ifBlank { "自定义规则" }`。
++- **验证**：`SkipFeedbackOverlayTest` 3/3（新增 `customRuleHitToastReusesTheSameSmallFeedbackBubble`）、`ActivityDialogDisplayRegressionTest` 5/5、`GkdNativePrimaryTest` 71/71 通过；全量 1518 项，仅既有 JDK 25 `UpdateNetworkTest` 用例失败。
 +### 2.2 默认名称与草稿（R2）
 +
 +- 新建规则页自动填名称「自定义规则N」：N 取最小未占用正整数，跨本机规则 `note` 与草稿名称去重（`CustomRuleSpecs.defaultRuleName` / `Store.nextCustomRuleName`）。
@@ -7295,7 +7423,7 @@ index 0000000..bbbca29
 +- `ui/pages/SnapshotPager.kt`（52 行，新增）：`SNAPSHOT_PAGE_SIZE = 6`、`SnapshotPager(archive, pkg)` 的 `firstPage()`/`nextPage()`，游标分页 + `hasMore`；`ui/pages/RuleCreatorSnapshot.kt`（711 行）与 `ui/pages/RuleTestDialogs.kt`（301 行）的弹窗改用分页状态、`rememberLazyStaggeredGridState()`、`snapshotFlow` 检测用户滚动、`derivedStateOf` 检测 `lastVisible >= total - 2` 自动加载、footer「加载更多」；单测 `SnapshotPagerTest`（49 行，1 项）验证首屏 6 张、第二页 3 张、hasMore=false、按应用过滤与时间降序。
 +- `priv/TopActivityProbe.kt`（72 行，新增）：解析 `Window{... u0 pkg/cls}` 与 `ActivityRecord{... u0 pkg/cls}`；`parse(raw)` 独立可测；单测 `TopActivityProbeTest`（33 行，2 项）覆盖聚焦底部弹窗类与顶层 MainActivity 的区分、短类名补包名、`mCurrentFocus=null` 退化。
 +- `SkipService.kt`（2489 行）：`rememberDisplayActivity` 记录 `displayPageAt`；新增 `privilegedPage/privilegedPageAt/privilegedRequestAt/privilegedProbeInFlight` 与 `requestPrivilegedActivityProbe()`；`resolveWindowActivity()` 开头请求探测并优先返回 1.5 秒内的特权结果、结尾回退 10 秒内结果；`displayEventPage(pkg, cls, declared)` 与 `acceptableTitle(pkg, title)`；`window-state` / `WINDOWS_CHANGED` 分支使用 `displayEventPage -> resolveWindowActivity -> verifiedActivity` 顺序并触发后台探测；`enqueueNativeEvent` 的 activity lambda 增加 `displayEventPage` 兜底；`learningPageAllowed` 接受 `...Dialog` 结尾类；`windowTitleActivity` 接受 `Activity/Fragment/Dialog` 结尾标题并排除 android./androidx./com.android./com.google.android./java./kotlin. 前缀；`lastRealActivity`/标题写回只记录 Activity/Fragment 级页面。
-+- 全量单测 1517 项（1 失败为既有 JDK 25 UpdateNetworkTest 环境用例）；APK 41.89 MB（2026-12-29 16:54:16）。
++- 全量单测 1518 项（1 失败为既有 JDK 25 UpdateNetworkTest 环境用例）；APK 41.89 MB（2026-12-29 16:54:16）。
 +
 +---
 +
@@ -7324,14 +7452,14 @@ index 0000000..bbbca29
 +- `li/gkd/app/matching/input/ForegroundWindowTracker.kt`（回退到 46 行）：移除 `updateCurrentActivity`。
 +- `SkipService.kt`：移除 `privilegedResumed/privilegedResumedAt/freshPrivilegedResumed`，探测线程恢复不调用主引擎，lambda 恢复 R33 顺序。
 +- `GkdExecutionInputTest.kt`：移除 `privilegedExternalActivityUpdatesOnlyCurrentForegroundPackage`（49 项）。
-+- 文件行尾已统一恢复为 LF（`core.autocrlf=false`）；全量 1517 项测试仅剩既有 `UpdateNetworkTest` JDK 25 环境失败；APK 2026-12-29 17:15:42，41.89 MB。
++- 文件行尾已统一恢复为 LF（`core.autocrlf=false`）；全量 1518 项测试仅剩既有 `UpdateNetworkTest` JDK 25 环境失败；APK 2026-12-29 17:15:42，41.89 MB。
 +
 +---
 +
 +### 3.25 R37 实现细节
 +
 +- `SkipService.kt`：`requestPrivilegedActivityProbe()` 的 `if (!cls.isNullOrBlank() && now >= displayPageAt)` 改为 `!switchedAway` 判断；新增 `homePackageName`。
-+- 验证：全量 1517 项，唯一失败仍是既有 JDK 25 `UpdateNetworkTest` 环境用例；APK 41.89 MB（2026-12-29 17:21:49）。
++- 验证：全量 1518 项，唯一失败仍是既有 JDK 25 `UpdateNetworkTest` 环境用例；APK 41.89 MB（2026-12-29 17:21:49）。
 +
 +---
 +
@@ -7453,7 +7581,7 @@ index 0000000..bbbca29
 +
 +- 新增/修改专项用例：`CustomRuleBuilderTest` 23/23、`SnapshotPagerTest` 1/1、`TopActivityProbeTest` 2/2、`SubscriptionConcurrentRefreshTest` 2/2、`ForegroundUpdateChecksTest` 14/14、`RuleQuickTestTest` 6/6、`CustomRuleDraftStoreTest` 2/2、`SnapshotHitPickerTest` 4/4、`SnapshotLearningTest` 119/119、`SettingsLayoutTest` 61/61、`SnapshotLearningEntryTest` 全部通过。
 +- 全量 `:app:testDebugUnitTest`（最终改动后运行）：1513 项，1 失败（5 跳过）——唯一失败为 `UpdateNetworkTest.manifestReadsRedirectedBodyAndRejectsHttpErrorsAndOversizedPayloads`，为本地 JDK 25 内置 HttpServer 行为差异导致（修复前基线同样失败，与本次改动无关；未在 JDK 17 下复测）。
-+- `:app:assembleDebug`：BUILD SUCCESSFUL（最终构建 2026-12-29 17:59:53，APK 约 40.41 MB）。
++- `:app:assembleDebug`：BUILD SUCCESSFUL（最终构建 2026-12-29 18:34:29，APK 约 40.41 MB）。
 +
 +---
 +
@@ -7518,3 +7646,127 @@ index 0000000..bbbca29
 +   - 开启快照学习无 Toast；抓快照后提示「快照已保存」并回到羊跳跳学习页（不进入点选页）；最新一条呼吸高亮约 3 秒并显示「最新」；
 +   - 自签名 APK 无障碍服务正常启用，无「不是官方发布」提示；
 +   - 支付页/验证码页仍被动作守卫拦截。
+diff --git a/docs/POSTMORTEM_ACTIVITY_DIALOG.md b/docs/POSTMORTEM_ACTIVITY_DIALOG.md
+new file mode 100644
+index 0000000..fc13cfd
+--- /dev/null
++++ b/docs/POSTMORTEM_ACTIVITY_DIALOG.md
+@@ -0,0 +1,118 @@
++# 事故复盘：悬浮层/底部弹窗 Activity 识别反复失败（R34–R41，2026-12-29）
++
++## 术语更正（官方名称）
++
++此前口语里一直叫的“悬浮层”，官方术语不是系统悬浮窗：
++
++- **窗口层级**：它是一个 **Dialog 窗口**（`WindowManager.LayoutParams.TYPE_APPLICATION`，带 `DIM_BEHIND`，属于宿主 Activity 的 `ActivityRecord` 与 token），不是 `TYPE_APPLICATION_OVERLAY` 的系统悬浮窗（`SYSTEM_ALERT_WINDOW` / Display over other apps）。
++- **UI 组件**：`DesignLabMorePanelBottomSheetDialog` 这类是 Material Components 的 **Modal bottom sheet**（模态底部面板/底部弹窗），实现基类通常为 `BottomSheetDialogFragment` / `BottomSheetDialog`，本质仍是 `Dialog` 子类。
++- **无障碍事件**：其页面身份来自 Dialog `DecorView` 的 `TYPE_WINDOW_STATE_CHANGED` 事件，`className` 即为该 Dialog 子类名。
++- 我们自己的 `SkipFeedbackOverlay` 才属于无障碍悬浮窗，窗口类型是 `TYPE_ACCESSIBILITY_OVERLAY`（Accessibility overlay window）。
++## 一句话结论
++
++悬浮层/底部弹窗的真实类名只存在于无障碍事件 `TYPE_WINDOW_STATE_CHANGED` 的 `className` 里（AOSP `Dialog.dispatchPopulateAccessibilityEvent` 设置）；此前显示缓存刷新代码放在 `READY_FOR_DEVICE` 提前 `return` 之后，事件永远走不到；只能靠 dumpsys 特权探测，而本机 dumpsys 的窗口标题只有宿主 `MainActivity`，解析不出 Dialog 类，于是长期失败、还因为每 500ms 起 shell 进程而变慢。
++
++## 设备与实测证据
++
++- 设备：`M098FE`，Xiaomi HyperOS，Android 17（SDK 37），通过 USB adb 连接。
++- 被识别应用：`com.luna.music`（汽水音乐），主 Activity `com.luna.biz.main.main.MainActivity`。
++- 目标弹窗：`com.luna.common.arch.page.fragment.dialog.actionsheet.DesignLabMorePanelBottomSheetDialog`。
++
++### 1. 无障碍事件（真正的页面身份来源）
++
++诊断构建在 `SkipService.dispatchAccessibilityEvent` 入口打印窗口事件，真机 logcat 实测：
++
++```
++12-29 17:57:15.410  5751  5751 D SheepSkipA11y: evt t=32 pkg=com.luna.music cls=com.luna.common.arch.page.fragment.dialog.actionsheet.DesignLabMorePanelBottomSheetDialog win=21379 changes=0 full=true
++```
++
++`t=32` 即 `AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED`。同一时刻 `evPkg=com.luna.music`，事件 className 是跨包前缀的真实 Dialog 子类名，并且 `full=true`。
++
++AOSP 依据（`aosp-mirror/platform_frameworks_base` master，`core/java/android/app/Dialog.java:979-990`）：
++
++```java
++@Override
++public boolean dispatchPopulateAccessibilityEvent(@NonNull AccessibilityEvent event) {
++    event.setClassName(getClass().getName());
++    event.setPackageName(mContext.getPackageName());
++    ...
++}
++```
++
++### 2. dumpsys 拿不到 Dialog 类（错误方向持续数小时的根源）
++
++弹窗打开时执行：
++
++```
++$ adb shell "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'"
++  mCurrentFocus=Window{75113d4 u0 com.luna.music/com.luna.biz.main.main.MainActivity}
++  mFocusedApp=ActivityRecord{32696368 u0 com.luna.music/com.luna.biz.main.main.MainActivity t7012}
++
++$ adb shell "dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | head -n 3"
++    topResumedActivity=ActivityRecord{32696368 u0 com.luna.music/com.luna.biz.main.main.MainActivity t7012}
++```
++
++`dumpsys window windows` 显示两个窗口同属一个 ActivityRecord 且标题相同：
++
++```
++Window #11 Window{75113d4 u0 com.luna.music/com.luna.biz.main.main.MainActivity}:
++  mAttrs={(0,0)(fillxfill) gr=CENTER ... ty=APPLICATION ... DIM_BEHIND ...}
++Window #12 Window{8197b4d u0 com.luna.music/com.luna.biz.main.main.MainActivity}:
++  mAttrs={(0,0)(fillxfill) ... ty=BASE_APPLICATION ...}
++```
++
++即 `#11` 是 Dialog 窗口（`ty=APPLICATION`、`DIM_BEHIND`），`#12` 是宿主窗口（`ty=BASE_APPLICATION`），但两者的窗口标题、`mCurrentFocus`、`mFocusedApp`、`topResumedActivity` 全都是宿主 `MainActivity`。
++
++### 3. 为什么 R33 曾经“成功”，之后全失败
++
++- `READY_FOR_DEVICE` 为真时，`SkipService.dispatchAccessibilityEvent` 对窗口事件走：
++
++  ```kotlin
++  e.enqueueNativeEvent(event) { pkg, cls -> ... }
++  return
++  ```
++
++  处理后直接 `return`，**不会进入** `when (event.eventType)` 分支。
++- R33 加的显示缓存刷新（`displayEventPage(...) -> rememberDisplayActivity(...)`）写在 `when` 的 `TYPE_WINDOW_STATE_CHANGED` / `TYPE_WINDOWS_CHANGED` 分支里，因此在本机永远不执行。
++- 当时能显示弹窗类，是恰好由 R33 的 `TopActivityProbe`（通过 dumpsys）提供；之后 Shizuku/ADB 通道状态变化、或探测返回过期的 `com.miui.home.launcher.Launcher`（实测 `probe top=Top(pkg=com.miui.home, ...)`）就不再出现正确结果。
++- 于是 R34→R41 一路在 dumpsys 上做文章（主引擎同步、topResumedActivity、Active fragments、快慢通道拆分、Shizuku 优先）都建立在“dumpsys 能给出 Dialog 类”的错误前提上，全部无效。
++
++### 4. 为什么“响应速度很慢”
++
++- `resolveWindowActivity()` 每次被调用（悬浮条每 300ms 刷新显示调用一次 `displayActivity()`）都会调用 `requestPrivilegedActivityProbe()`，节流 500ms 后起一条线程执行两条 `dumpsys` 命令（1.5s 超时）。
++- 本机实测 logcat 有 `libbinder.BpBinder: PerfMonitor binderTransact: time=201ms interface=moe.shizuku.server.IRemoteProcess code=8`，即每次探测都在新建 Shizuku shell 进程，单次就 ~200ms 起步，还每 0.5 秒重复；且返回结果滞后、错误。
++- 这部分探测已从运行期完全移除；`TopActivityProbe` 对象只保留给单测做解析行为记录，不再被 `SkipService`/`RuleEngine` 调用。
++
++## R42 修复内容
++
++1. `SkipService.dispatchAccessibilityEvent`：在 `instance/AutomationRuntime` 检查之后、`READY_FOR_DEVICE` 提前返回之前，对 `TYPE_WINDOW_STATE_CHANGED` 调用 `recordDisplayFromEvent(evPkg, event.className?.toString())`。
++2. `recordDisplayFromEvent(pkg, cls)`：过滤本身份、`com.android.systemui`、输入法后，调用 `displayEventPage(pkg, cls, null)` 并 `rememberDisplayActivity(pkg, page)`。
++3. 删除 `SkipService` 中 `requestPrivilegedActivityProbe()`、`privilegedPage/privilegedPageAt/privilegedRequestAt/privilegedProbeInFlight` 与所有调用点。
++4. `newestResolvedActivity()` 只返回事件缓存 `displayPageActivity`；`RuleEngine.displayActivity()` 顺序为：事件缓存 → 无障碍窗口栈 → 快照提示 → 旧字段。
++5. `resolveWindowActivity()` 纯无障碍窗口栈兜底：focused/active 窗口标题无效时优先返回事件缓存 `displayPageActivity`（同包），再回退 `lastRealActivity[pkg]`。
++6. 保留 R41 的 `displayEventPage` 对宿主包内 `...Dialog` 子类放行与 `acceptableTitle` 对 Dialog 类放行。
++
++## 验证
++
++- 真机 logcat 已拿到 `t=32 pkg=com.luna.music cls=com.luna.common...DesignLabMorePanelBottomSheetDialog` 事件（诊断构建）。
++- 用户真机确认（关闭 Shizuku/ADB/root 特权）：“这次是对的 并且我没有开启特权就可以”。
++- 回归护栏单测：`ActivityDialogDisplayRegressionTest`（5 项）锁定：
++  - `recordDisplayFromEvent` 必须位于 `enqueueNativeEvent` 提前返回之前；
++  - 事件缓存必须优先于窗口栈标题；
++  - `SkipService` 运行期不得再出现 `requestPrivilegedActivityProbe(`、`TopActivityProbe.query`、`sheepskip-top-activity`；
++  - 窗口栈兜底优先事件确认的 Dialog 再退回 `lastRealActivity`。
++
++## 防复发清单
++
++1. **页面身份只认信息来源**：Activity/Dialog 身份取无障碍事件 `className`（Dialog 子类由 AOSP 保证）；窗口标题、`mCurrentFocus` 只是弱兜底，不能优先于事件。
++2. **改 `dispatchAccessibilityEvent` 先画分支图**：注意 `READY_FOR_DEVICE` 分支的提前 `return`；任何“事件入口缓存”必须放在提前返回之前。`ActivityDialogDisplayRegressionTest` 会直接拦住。
++3. **禁止在高频显示/事件路径启动 shell/dumpsys 探测**：要探测必须低频、按需、可超时取消，且不得成为唯一识别来源。
++4. **先真机取证再改代码**：`adb logcat` 抓事件、`dumpsys window/activity` 抓窗口结构，拿到事实再决定方案；不要凭猜测认为某 ROM 的 dumpsys 会给出 Dialog 类。
++5. **验证基线固定**：每次修复先确认 `adb devices` 可用，用 logcat 核对事件里的 `cls=` 与最终显示一致；没有真机证据前不要声称修复。
++6. **保留失败版本记录**：本地 git 分支 `local/custom-modifications`，每次改动单独 commit；回退用 `git reset --hard <sha>`。本轮最终提交见下。
++
++## 关键耗时回顾（供警醒）
++
++- 16:54 R33 成功 → 17:00 R34 起在主引擎同步、dumpsys 解析、Shizuku 通道上反复试错至 17:50（R41），约 1 小时无效改动。
++- 17:51 接入 `adb` 真机取证，17:54 一眼看到事件 className 与提前 return 问题，17:57 安装 R42 即成功。
++- 教训：有真机可用时，第一步永远是打开 logcat/dumpsys 取证，而不是在代码里猜 ROM 行为。

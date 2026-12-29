@@ -39,4 +39,18 @@ class SkipFeedbackOverlayTest {
         assertTrue(ordinary.substringAfter("override fun onUnbind(").substringBefore("override fun onDestroy(")
             .contains("skipFeedback.close()"))
     }
+
+    @Test fun customRuleHitToastReusesTheSameSmallFeedbackBubble() {
+        val ordinary = root.resolve("SkipService.kt").readText()
+        val engine = root.resolve("engine/RuleEngine.kt").readText()
+        val automation = root.resolve("priv/AutomationRuntime.kt").readText()
+        val helper = ordinary.substringAfter("internal fun showCustomRuleToast(")
+            .substringBefore("private fun removeSkipToastOverlay(")
+        assertTrue(helper.contains("skipFeedback.show(text, null)"))
+        val ruleToast = engine.substringAfter("if (rule.toastOnMatch)").substringBefore("if (ActionFeedbackPolicy.isRecordable(rule))")
+        assertTrue(ruleToast.contains("service.showCustomRuleToast(text)"))
+        val automationToast = automation.substringAfter("if (rule.toastOnMatch)").substringBefore("if (ActionFeedbackPolicy.isRecordable(rule))")
+        assertTrue(automationToast.contains("PureCompanionController.showSkipFeedback(text, null)"))
+        assertTrue(automationToast.contains("main.post"))
+    }
 }

@@ -1,5 +1,13 @@
 # 事故复盘：悬浮层/底部弹窗 Activity 识别反复失败（R34–R41，2026-12-29）
 
+## 术语更正（官方名称）
+
+此前口语里一直叫的“悬浮层”，官方术语不是系统悬浮窗：
+
+- **窗口层级**：它是一个 **Dialog 窗口**（`WindowManager.LayoutParams.TYPE_APPLICATION`，带 `DIM_BEHIND`，属于宿主 Activity 的 `ActivityRecord` 与 token），不是 `TYPE_APPLICATION_OVERLAY` 的系统悬浮窗（`SYSTEM_ALERT_WINDOW` / Display over other apps）。
+- **UI 组件**：`DesignLabMorePanelBottomSheetDialog` 这类是 Material Components 的 **Modal bottom sheet**（模态底部面板/底部弹窗），实现基类通常为 `BottomSheetDialogFragment` / `BottomSheetDialog`，本质仍是 `Dialog` 子类。
+- **无障碍事件**：其页面身份来自 Dialog `DecorView` 的 `TYPE_WINDOW_STATE_CHANGED` 事件，`className` 即为该 Dialog 子类名。
+- 我们自己的 `SkipFeedbackOverlay` 才属于无障碍悬浮窗，窗口类型是 `TYPE_ACCESSIBILITY_OVERLAY`（Accessibility overlay window）。
 ## 一句话结论
 
 悬浮层/底部弹窗的真实类名只存在于无障碍事件 `TYPE_WINDOW_STATE_CHANGED` 的 `className` 里（AOSP `Dialog.dispatchPopulateAccessibilityEvent` 设置）；此前显示缓存刷新代码放在 `READY_FOR_DEVICE` 提前 `return` 之后，事件永远走不到；只能靠 dumpsys 特权探测，而本机 dumpsys 的窗口标题只有宿主 `MainActivity`，解析不出 Dialog 类，于是长期失败、还因为每 500ms 起 shell 进程而变慢。

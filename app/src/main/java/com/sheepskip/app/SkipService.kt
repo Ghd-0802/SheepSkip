@@ -2463,6 +2463,12 @@ open class SkipService : AccessibilityService() {
      */
     private fun showSkipToast(text: String, record: SkipRecord? = null) = skipFeedback.show(text, record)
 
+    /** 自定义规则命中提示：复用主程序跳过提示的小气泡（SkipFeedbackOverlay），不再弹系统大 Toast。 */
+    internal fun showCustomRuleToast(text: String) {
+        if (text.isBlank()) return
+        skipFeedback.show(text, null)
+    }
+
     private fun removeSkipToastOverlay() = skipFeedback.close()
 
     private fun handleLearn(candidate: LearnCandidate): Boolean {

@@ -451,9 +451,14 @@ object AutomationRuntime {
                         splashSession = if (rule.category == RuleCategory.SPLASH) recordSession else "")
                     handler.post { recorder.hit(record)
                         if (rule.toastOnMatch) runCatching {
-                            android.widget.Toast.makeText(context,
-                                rule.note.ifBlank { rule.groupName }.ifBlank { "自定义规则" },
-                                android.widget.Toast.LENGTH_SHORT).show()
+                            val text = rule.note.ifBlank { rule.groupName }.ifBlank { "自定义规则" }
+                            main.post {
+                                runCatching {
+                                    if (!PureCompanionController.showSkipFeedback(text, null)) {
+                                        android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }
                         }
                         if (ActionFeedbackPolicy.isRecordable(rule)) recorder.skip(record,
                             ActionFeedbackPolicy.shouldPrompt(rule.category, rule.skipType)) }

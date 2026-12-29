@@ -227,9 +227,12 @@ class RuleEngine(
                     lastAutoActionAt = System.currentTimeMillis()
                     runCatching { onRuleHit(record) }.onFailure { RunLog.w("HIT save failed: ${it.javaClass.simpleName}") }
                     if (rule.toastOnMatch) runCatching {
-                        android.widget.Toast.makeText(service,
-                            rule.note.ifBlank { rule.groupName }.ifBlank { "自定义规则" },
-                            android.widget.Toast.LENGTH_SHORT).show()
+                        val text = rule.note.ifBlank { rule.groupName }.ifBlank { "自定义规则" }
+                        if (service is com.sheepskip.app.SkipService) {
+                            service.showCustomRuleToast(text)
+                        } else {
+                            android.widget.Toast.makeText(service, text, android.widget.Toast.LENGTH_SHORT).show()
+                        }
                     }
                     if (ActionFeedbackPolicy.isRecordable(rule))
                         onSkip(record, ActionFeedbackPolicy.shouldPrompt(rule.category, rule.skipType))

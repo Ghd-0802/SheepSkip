@@ -7302,6 +7302,41 @@ index 0000000..5295b85
 +        assertTrue(host.contains("newPkg = ruleCreatorNewPkg, newAppName = ruleCreatorNewApp"))
 +    }
 +}
+diff --git a/app/src/test/java/com/sheepskip/app/ui/pages/RuleCreatorScrollPerformanceTest.kt b/app/src/test/java/com/sheepskip/app/ui/pages/RuleCreatorScrollPerformanceTest.kt
+new file mode 100644
+index 0000000..9dd2b6a
+--- /dev/null
++++ b/app/src/test/java/com/sheepskip/app/ui/pages/RuleCreatorScrollPerformanceTest.kt
+@@ -0,0 +1,29 @@
++package com.sheepskip.app.ui.pages
++
++import java.io.File
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++/** 规则编辑器滚动性能护栏：元素规则必须是独立 Lazy 条目，且编辑页关闭标题毛玻璃逐帧重模糊。 */
++class RuleCreatorScrollPerformanceTest {
++    private val root = File("src/main/java/com/sheepskip/app")
++
++    @Test fun elementRuleCardsAreIndependentLazyItems() {
++        val page = root.resolve("ui/pages/RuleCreatorPage.kt").readText()
++        assertTrue(page.contains("import androidx.compose.foundation.lazy.itemsIndexed"))
++        assertTrue(page.contains("itemsIndexed(spec.elements, key = { _, item -> item.id })"))
++        assertFalse("不得再把所有元素卡片塞进同一个 item 的 Column", page.contains("spec.elements.forEachIndexed { index, rule ->"))
++        assertTrue(page.contains("filterNot { it.id == rule.id }"))
++    }
++
++    @Test fun editorDisablesPerFrameHeaderHazeBlur() {
++        val page = root.resolve("ui/pages/RuleCreatorPage.kt").readText()
++        assertTrue(page.contains("glassBlur = false"))
++        val header = root.resolve("ui/CollapsingHeader.kt").readText()
++        assertTrue(header.contains("enableBlur: Boolean = true"))
++        assertTrue(header.contains("val blur = enableBlur && UiCompatibility.blurEnabled"))
++        assertTrue(header.contains("glassBlur: Boolean = true"))
++        assertTrue(header.contains("if (glassBlur) Modifier.compatHazeSource(source) else Modifier"))
++    }
++}
 diff --git a/app/src/test/java/com/sheepskip/app/ui/pages/SnapshotPagerTest.kt b/app/src/test/java/com/sheepskip/app/ui/pages/SnapshotPagerTest.kt
 new file mode 100644
 index 0000000..cdae6a3
@@ -7359,60 +7394,83 @@ index 0000000..cdae6a3
 +}
 diff --git a/docs/CUSTOM_RULE_BUILDER.md b/docs/CUSTOM_RULE_BUILDER.md
 new file mode 100644
-index 0000000..0e89089
+index 0000000..019ad28
 --- /dev/null
 +++ b/docs/CUSTOM_RULE_BUILDER.md
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,57 @@
 +# 自定义规则创建器（v2）
 +
-+入口：规则页 → 自定义规则子页 → 「创建自定义规则」（位于「快照学习」下方）。
++入口：
++- 规则页 → 快照学习 → 「创建自定义规则」按钮；
++- 自定义名单根页（APP 列表）→ 「添加自定义规则」按钮；
++- 自定义名单 → 进入某个应用后的规则列表页 → 「添加自定义规则」按钮（自动预填该应用 `pkg` / 显示名）。
 +
-+## 页面结构
++## 页面结构（2026-12-29 起为四步分组）
 +
-+1. **规则描述**：名称、备注、分类、次数重置、匹配窗口（选一张快照锁定目标应用与 Activity）。
-+2. **规则配置**：右上角 `+` 从快照瀑布流选择元素；每条元素规则可改名、选择匹配方式：
-+   - 存在 / 不存在
-+   - 坐标范围判断（在快照上拖拽矩形，显示 `x1,y1,x2,y2`，支持重新选择）
-+   - 元素高度判断 / 元素宽度判断（大于/小于/等于，默认取快照元素数值）
-+   - 全部元素规则为 AND 关系
-+3. **最终操作**：坐标点击 / 元素点击 / 返回按键（互斥）。
-+   - 坐标点击、元素点击需先点「设置目标」，从快照选择元素或坐标点
-+   - 动作延迟、最多次数、动作冷却、触摸方式（自动/无障碍手势/特权输入 + 点击时长）沿用原版语义
-+   - 高级参数可折叠：匹配时长、匹配延迟
++1. **① 规则描述**
++   - 名称（默认「自定义规则N」，避开已有规则与草稿名）、备注（可选）、分类、次数重置方式。
++2. **② 匹配窗口与命中提示**
++   - 匹配窗口：从快照瀑布流选一张快照，锁定目标应用与 Activity；
++   - 快照识别页面显示 + 手动 Activity 输入框（可填写多个，每行一个，覆盖快照识别的页面；最多 12 个）；
++   - 命中时 Toast 提示开关（`spec.toastOnMatch`）；
++   - 未限定页面时显示「我确认按应用范围匹配」勾选（`scopeConfirmed`，持久化）。
++3. **③ 规则配置**
++   - 右上角 `+` 从快照瀑布流选择元素，每个元素规则是独立的懒加载卡片；
++   - 每条元素规则可改名、删除、编辑匹配条件选择器，可选匹配方式：
++     - 存在 / 不存在
++     - 坐标范围判断（在快照上拖拽矩形，支持重新选择）
++     - 元素高度判断 / 元素宽度判断（大于/小于/等于，默认取快照元素数值）
++     - 模糊文本（按元素原身份字段生成 `text*=` 或 `desc*=`）
++   - 全部元素规则为 AND 关系；元素卡片拆为独立 `itemsIndexed` 条目用于滚动性能。
++   - **元素规则卡片右上角 `+`（删除按钮左侧）**：选择新快照更新当前元素规则：
++     - 打开快照瀑布流（按当前规则所属应用过滤），选中新快照后先按语义身份（去掉几何块后的 `vid/id/text/desc/name` + `visibleToUser`）在新快照里自动匹配同一元素；唯一命中直接生成新规则，多个候选或找不到时进入快照点选界面手动选择；
++     - `ElementRuleSelectorDiff` 对比当前生效选择器与新快照规则选择器，逐项展示不一致属性（例如 `height=88 与 height=33 不一致，可能是变化值`、`top=1229 与 top=1455 不一致，可能是变化值`），并给出以新规则为基础去掉变化属性的建议选择器（例如 `[vid="c6c"][visibleToUser=true][width=285][depth=16][index=1][left=831]`）；
++     - 弹窗展示「当前规则 / 新快照规则 / 不一致项 / 建议应用的新规则」，按钮「取消」「确定」；取消不做修改，确定后元素身份更新为新快照节点并应用建议选择器（与自动生成不同时写入 `selectorOverride`）。
++   - **匹配条件文本框**：显示当前生效的 GKD 选择器，可直接编辑（写入 `ElementRule.selectorOverride`），有「恢复自动」；切换匹配方式/参数会恢复自动生成。
++4. **④ 最终操作**
++   - 动作芯片 8 种 + 旧版兼容：点击（自定义坐标）、节点点击、中心点点击、长按（自定义坐标）、节点长按、中心点长按、返回、滑动（拖线两点 + 方向/时长）；
++   - 点击/长按/滑动按快照归一化坐标执行；元素类动作从快照选择目标元素；
++   - **目标元素定位规则**：元素类动作（节点/中心点/旧版元素点击）显示「目标元素定位规则（GKD 选择器，可编辑）」多行文本框与「恢复自动」，手动值写入 `FinalAction.targetSelectorOverride`，留空会阻塞校验；重新选目标元素时恢复自动；
++   - 动作延迟、最多次数、动作冷却、触摸方式/点击时长、匹配时长/匹配延迟（高级折叠）。
++
++底部保留「保存规则 / 保存修改」与「规则快捷测试」（多选快照只读校验元素条件，不执行动作）。
 +
 +## 存储与编译
 +
-+- 编辑态真源：`_sheepskip.builder`（`CustomRuleSpec`，JSON），随原生规则元数据保存在 `gkd_local.json`。
-+- 默认名称：新建时自动填「自定义规则N」（N 取未占用的最小正整数，跨本机规则与草稿去重）。
-+- **不完整也可保存**：内容校验未通过时保存为独立草稿（`custom_rule_drafts.json`，不进入 `gkd_local.json`），
-+  在自定义名单中显示为「草稿 · 内容不完整，不能启动」，没有启用开关；编辑补全后再保存才会编译为原生规则并启用。
-+  把已有完整规则改成不完整并保存时，会先移除原原生规则，避免半成品继续执行。
-+- 规则身份：`user:<pkg>:<时间戳>`、`source=USER`；列表中与旧自定义规则混排，编辑时按元数据分流到创建器。
++- 编辑态真源：`_sheepskip.builder`（`CustomRuleSpec` JSON），随原生规则元数据保存在 `gkd_local.json`。
++- **不完整也可保存**：校验未通过时保存为独立草稿（`custom_rule_drafts.json`，不进入 `gkd_local.json`），自定义名单中显示「草稿 · 内容不完整，不能启动」且没有启用开关；补全后再保存才编译为原生规则并启用。把完整规则改成不完整保存时会先移除原原生规则。
++- 规则身份：`user:<pkg>:<时间戳>`、`source=USER`；保存生效后停留在创建页并切换编辑身份，仅左上角/系统返回退出。
 +- 编译（`CustomRuleCompiler`）：
-+  - `EXISTS` → `matches` 条件段
-+  - `NOT_EXISTS` → `excludeAllMatches`
-+  - `RANGE/HEIGHT/WIDTH` → 元素选择器追加属性约束块
-+  - 元素点击：目标选择器为 `matches` 末位，`action=click`
-+  - 坐标点击/返回：末位为根锚点 `[parent=null]`，坐标点击 `action=clickCenter` + `position{left:"width * fx", top:"height * fy"}`
-+  - 触摸方式写入 `_sheepskip.learnedTap`（`GkdRuleDocument.load` 对所有来源解析）
++  - `EXISTS` → `matches` 条件段；`NOT_EXISTS` → `excludeAllMatches`
++  - `RANGE/HEIGHT/WIDTH/FUZZY_TEXT` → 由 `ElementSelectorBuilder.selectorFor` 生成对应属性/文本条件；手动条件 `selectorOverride` 优先
++  - 元素目标动作：`CustomRuleSpecs.effectiveTargetSelector(action)` 决定目标选择器（`targetSelectorOverride` 优先，否则 `targetElement.selector`），编译为 `click` / `clickNode` / `clickCenter` / `longClickNode` / `longClickCenter`
++  - 坐标点击/长按/滑动/返回：根锚点 `[parent=null]`，坐标类 `clickCenter`/`longClickCenter` + `position{left:"width * fx", top:"height * fy"}`，滑动 `swipe` + 两点比例 + 方向/时长
++  - 触摸方式写入 `_sheepskip.learnedTap`，命中提示写入 `_sheepskip.toastOnMatch`
++- 命中提示（`toastOnMatch`）：主程序与自定义规则统一走 `SkipFeedbackOverlay`（`TYPE_ACCESSIBILITY_OVERLAY` 无权限悬浮小气泡），无障碍路径经 `SkipService.showCustomRuleToast`，自动化路径经 `PureCompanionController.showSkipFeedback`；仅在同伴服务不可用时回退系统 Toast。
++- 自定义名单支持 GKD 兼容配置文件导入/导出（`CustomRuleTransfer`，保留 `_sheepskip` 元数据）。
 +- 执行、调度、动作守卫、开关、记录、备份导出导入全部复用现有 GKD 原生链路。
 +
-+## 已知验证边界
++## 测试与已知边界
 +
-+- 单元测试覆盖：规格校验、选择器生成、五种匹配方式与三种最终操作的编译、`GkdNativeLoader`/`GkdRuleDocument` 往返、`GkdExecutionCatalog` 命中需求、旧编辑通道保护。
-+- 根锚点 `[parent=null]` 与 `position` 比例表达式在真机窗口中的命中/落点表现需在设备上验证（本次环境无 Android 设备）。
-+- 坐标范围与宽高数值按快照像素（快照来自本机同一设备）编译；跨设备导入规格后像素条件可能与新设备分辨率不一致。
++- 单元测试覆盖：规格校验、选择器生成、匹配方式/动作编译、GKD 文档往返、草稿存储、快捷测试、模糊文本、宽高判断、元素选择器差异对比（`ElementRuleSelectorDiffTest` 4 项，含 A/B 快照示例精确断言）、目标定位规则覆盖（`TargetSelectorOverrideTest` 2 项）、自定义名单添加入口（`CustomRulesAddEntryTest` 2 项）、编辑页滚动性能护栏（`RuleCreatorScrollPerformanceTest` 2 项）。
++- 真机（M098FE / Xiaomi HyperOS / Android 17）已验证：Activity/Dialog 页面身份来自无障碍事件 `TYPE_WINDOW_STATE_CHANGED` 的 `className`（`Dialog.dispatchPopulateAccessibilityEvent` 会填入真实 Dialog 子类名）；自定义规则提示小气泡与主程序一致；发布版可安装运行。
++- 已知边界：像素类条件（范围/宽高）按快照像素编译，跨设备可能失配；草稿不进备份导出，重装/清数据会丢失；大模型自动化/性能指标以当前真机为准，未做低端机基准。
 diff --git a/docs/MODIFICATIONS.md b/docs/MODIFICATIONS.md
 new file mode 100644
-index 0000000..fa3462d
+index 0000000..83008c1
 --- /dev/null
 +++ b/docs/MODIFICATIONS.md
-@@ -0,0 +1,896 @@
+@@ -0,0 +1,949 @@
 +# SheepSkip 定制修改总说明（复现 / 随官方更新重打）
 +
 +> 适用基线：官方仓库 `https://github.com/Daoqingjun/SheepSkip`，版本 2.6.204，提交 `6cc0f13`（`main`）。
 +> 本文档覆盖 2026-12-29 本轮全部定制改动：需求背景、设计方案、技术方案、涉及文件、复现步骤、随官方版本更新后重新应用的方法。
 +> 完整的统一补丁见 `docs/reapply/custom-modifications.patch`（相对上述基线提交生成）。
++> **最终状态（2026-12-29 19:25 构建归档）**
++> - 本地分支 `local/custom-modifications`（不 push），最新改动 R1–R47，按 R 编号分 commit 留档；回退用 `git reset --hard <sha>`。
++> - Debug APK：41.92 MB，2026-12-29 19:19:16；Release：`app-release-unsigned.apk` 5.96 MB（19:24:44），本机 debug key 签名 `app-release-local-signed.apk` 5.98 MB（19:25:09，证书 SHA-256 `92e6231a…fca17c`），已安装 M098FE（Android 17 / SDK 37）。
++> - 单测：1528 项，仅既有 JDK 25 环境用例 `UpdateNetworkTest.manifestReadsRedirectedBodyAndRejectsHttpErrorsAndOversizedPayloads` 失败，5 跳过。
++> - 统一补丁与留档脚本：`docs/reapply/custom-modifications.patch`、`apply-custom-modifications.ps1`、`regenerate-patch.ps1`、`verify-patch.ps1`、`build-release.ps1`；本次已重新生成并验证。
 +
 +---
 +
@@ -7466,6 +7524,7 @@ index 0000000..fa3462d
 +| R44 | 自定义名单内增加「添加自定义规则」入口 | 自定义名单根页（APP 列表）与进入某个应用后的规则列表页顶部各加一个 `CustomRuleAddButton("添加自定义规则")`；`CustomRulesPage` 新增 `onCreateRule(pkg, appName)`；`RuleCreatorPage` 新增 `newPkg/newAppName` 参数，新建分支据此预填所属应用；`MainActivity` 增加 `ruleCreatorNewPkg/ruleCreatorNewApp` 状态并在返回/编辑/新建入口重置，将当前应用上下文传入创建页。新增 `CustomRulesAddEntryTest` 2 项 |
 +| R45 | 元素规则卡加号换新快照并差异对比应用、目标元素定位规则可编辑、创建器步骤重新分组 | ① `ElementRuleCard` 删除按钮左侧新增加号按钮：打开 `SnapshotPickerDialog`（按规则应用过滤）→ 按去掉几何约束的语义身份在新快照里自动找同一元素，唯一命中直接生成新规则，多个/缺失则进入 `SnapshotPickViewer` 点选 → `ElementRuleSelectorDiff` 比对新旧选择器，弹窗展示当前规则/新快照规则/不一致项（如 `height=88 与 height=33 不一致，可能是变化值`、`top=1229 与 top=1455 不一致，可能是变化值`）/去除变化值后的建议规则，取消或确定应用；② `FinalAction` 新增 `targetSelectorOverride`，元素目标动作显示「目标元素定位规则（GKD 选择器，可编辑）」文本框与恢复自动，编译/校验使用 `CustomRuleSpecs.effectiveTargetSelector`；③ 创建页步骤重组为 ① 规则描述、② 匹配窗口与命中提示（匹配窗口、Activity、命中 Toast、范围确认）、③ 规则配置、④ 最终操作。新增 `ElementRuleSelectorDiffTest` 4 项、`TargetSelectorOverrideTest` 2 项 |
 +| R46 | 修复编辑自定义规则界面上下滑动卡顿 | ① 元素规则卡从单个 `item { LSCard { Column(...所有 ElementRuleCard...) } }` 拆成独立 `itemsIndexed(spec.elements, key = { _, item -> item.id })` 懒加载条目，回调按 `id` 更新元素，不再一次性组合/测量全部卡片；② `CollapsingTitle` 新增 `enableBlur`、`SubpageHeader` 新增 `glassBlur`，规则创建/编辑页传 `glassBlur = false`，关闭滚动时每帧对复杂表单内容的重模糊与 hazeSource 采集（标题退回实底渐隐，其它页面保持毛玻璃）；新增 `RuleCreatorScrollPerformanceTest` 2 项 |
++| R47 | 发布版构建、文档与留档脚本同步 | 完成 `:app:assembleRelease`（R8 后 `app-release-unsigned.apk` 5.96 MB，19:24:44）并用本机 debug keystore 对齐签名 `app-release-local-signed.apk` 5.98 MB（19:25:09，SHA-256 `92e6231a…fca17c`，已 adb 安装 M098FE）；重写 `docs/CUSTOM_RULE_BUILDER.md` 覆盖四步分组/加号差异应用/目标定位规则/提示气泡/滚动优化；重写 `docs/MODIFICATIONS.md` 第 4–7 节（最新文件清单、构建/测试/发布版签名说明、限制与重打要点）；新增 `docs/reapply/regenerate-patch.ps1`、`verify-patch.ps1`、`apply-custom-modifications.ps1`、`build-release.ps1` 并重新生成/验证统一补丁；单测 1528 项（1 既有 JDK 25 环境失败） |
 +
 +**未改动**：`UpdateChecker` 对下载更新包的签名校验（提示「安装包签名不符」，与 R7 不是同一处）；手动「打开快照」入口；快照学习/录制主流程；旧自定义规则字段编辑逻辑（仅对 v2 构建规则加了互斥保护）。
 +
@@ -8146,46 +8205,71 @@ index 0000000..fa3462d
 +
 +## 4. 涉及文件清单
 +
-+### 4.1 新增（17 个源码/测试文件 + 3 个文档）
++> 以下清单与 `docs/reapply/custom-modifications.patch`（相对基线 `6cc0f13`）一一对应：新增 34 个文件（含源码、测试、文档与留档脚本）、修改 20 个文件；共 54 个文件（补丁文件自身不计入 diff）。
 +
-+| 文件 | 行数 | 作用 |
-+|---|---|---|
-+| `app/src/main/java/com/sheepskip/app/customrule/CustomRuleSpec.kt` | 320 | v2 模型（含 `toastOnMatch`、`scopeConfirmed`、`keyword` 模糊文本关键字、`activityIds` 手填多页面、`selectorOverride`、ActionType、`swipeStart/swipeEnd`、滑动方向/时长）、校验、默认命名、`parseActivityLines`/`effectiveActivityIds` |
-+| `app/src/main/java/com/sheepskip/app/customrule/RuleCreatorHandoff.kt` | 33 | 保存生效/草稿转规则的短时交接缓存（`recent` / `savedFromDraft`） |
-+| `app/src/main/java/com/sheepskip/app/customrule/CustomRuleTransfer.kt` | 20 | 自定义规则 GKD 兼容配置文件导出构造（`buildExport`） |
-+| `app/src/main/java/com/sheepskip/app/customrule/ElementSelectorBuilder.kt` | 176 | 快照节点 → GKD 选择器；`effectiveSelector` 手动条件覆盖；类名/重复标识追加尺寸+层级（及 index/位置）；`FUZZY_TEXT` 按原身份字段生成 desc*/text* 并转义；WIDTH 去固定几何只留宽度条件，HEIGHT 保留固定宽度 + 动态高度条件 |
-+| `app/src/main/java/com/sheepskip/app/customrule/CustomRuleCompiler.kt` | 154 | v2 规格 → 原生 GKD 文档（坐标点击/长按、节点类动作、拖线 swipeArg、多 `activityIds` 数组、`_sheepskip.toastOnMatch`、手动条件） |
-+| `app/src/main/java/com/sheepskip/app/customrule/CustomRuleDraftStore.kt` | 75 | 草稿文件存储、`revision` 信号、结果类型（含 `spec`） |
-+| `app/src/main/java/com/sheepskip/app/customrule/SnapshotHitPicker.kt` | 48 | 快照选点命中集合与排序 |
-+| `app/src/main/java/com/sheepskip/app/customrule/RuleQuickTest.kt` | 73 | 规则快捷测试求值引擎（只读匹配元素条件，支持手动条件，不执行最终操作） |
-+| `app/src/main/java/com/sheepskip/app/ui/pages/RuleCreatorPage.kt` | 933 | 规则创建页与状态（含自定义坐标点击/长按、中心点点击/长按、节点动作、滑动拖线、命中提示开关、`scopeConfirmed` 持久化、保存生效静默且停留页面、草稿转规则交接、规则快捷测试、模糊文本关键字输入与预填、手动多 Activity 输入与快照页面填入） |
-+| `app/src/main/java/com/sheepskip/app/ui/pages/RuleCreatorElements.kt` | 221 | 元素规则区块组件（含可编辑匹配条件文本框与恢复自动、模糊文本关键字输入框） |
-+| `app/src/main/java/com/sheepskip/app/ui/pages/RuleCreatorSnapshot.kt` | 646 | 快照选择弹窗与选点查看器（ELEMENT/RANGE/POINT/SWIPE 四态）；`SnapshotThumbCard` 支持勾选标记 |
-+| `app/src/main/java/com/sheepskip/app/ui/pages/RuleTestDialogs.kt` | 241 | 快捷测试多选快照瀑布流弹窗 + 结果弹窗 |
-+| `app/src/test/java/com/sheepskip/app/customrule/CustomRuleBuilderTest.kt` | 599 | 编译/校验/动作语义/选择器增强/条件覆盖/范围确认/导出往返/模糊文本/导出规则 Activity 限定/手动多 Activity/desc 模糊字段/宽高判断单测（23 项） |
-+| `app/src/test/java/com/sheepskip/app/customrule/CustomRuleDraftStoreTest.kt` | 43 | 草稿存储单测 |
-+| `app/src/test/java/com/sheepskip/app/customrule/SnapshotHitPickerTest.kt` | 57 | 命中排序单测 |
-+| `app/src/test/java/com/sheepskip/app/customrule/RuleQuickTestTest.kt` | 207 | 快捷测试引擎单测（6 项，含 desc/text 模糊按身份属性与宽高动态条件匹配） |
-+| `app/src/test/java/com/sheepskip/app/engine/SubscriptionConcurrentRefreshTest.kt` | 57 | 订阅 10 秒硬截止与多源并发下载单测（2 项） |
-+| `docs/CUSTOM_RULE_BUILDER.md` + `docs/MODIFICATIONS.md` + `docs/reapply/custom-modifications.patch` | — | 功能说明 / 本总文档 / 基线补丁 |
++### 4.1 新增文件
 +
-+### 4.2 修改（13 个文件）
-+
-+| 文件 | 改动位置/内容 |
++| 文件 | 作用 |
 +|---|---|
-+| `app/src/main/java/com/sheepskip/app/MainActivity.kt` | 状态（约 449-452）、重置（477-478）、BackHandler（524-528）、`readDirectMarkDestination` 读取 `highlight_snapshot` extra → `pendingHighlight`、`extraPage == 14` 分支（约 718-731）、学习页 `onCreateCustomRule`（约 743-748）、`CustomRulesPage` 回调（约 749-760）、`mainPage` 排除（约 823） |
-+| `app/src/main/java/com/sheepskip/app/SkipService.kt` | 删除 `signatureRejected` 字段与 `onServiceConnected` 签名闸门；`dispatchAccessibilityEvent` 去掉 `signatureRejected` 诊断分支与提前 return |
-+| `app/src/main/java/com/sheepskip/app/ai/DirectMarkOverlay.kt` | `capture()` 学习完成分支：完成 Toast + 写 `pendingHighlight` + Intent 附带 `highlight_snapshot` extra 拉回 MainActivity（不含 `open_learning_snapshot`） |
-+| `app/src/main/java/com/sheepskip/app/data/Store.kt` | 新增 imports；`customRuleDrafts/deleteCustomRuleDraft/nextCustomRuleName/saveCustomRuleV2`（591-699） |
-+| `app/src/main/java/com/sheepskip/app/engine/GkdRuleDocument.kt` | learnedTap 对所有来源解析（66）、`toastOnMatch` 解析（70）与 `withMetadata` 回写（264）、`customBuilder`（416）、`changeCustom` 对 builder 规则保护（435-436） |
-+| `app/src/main/java/com/sheepskip/app/engine/LearningSnapshotStore.kt` | companion 新增 `pendingHighlight: MutableStateFlow<Long?>` 一次性点亮信号 |
-+| `app/src/main/java/com/sheepskip/app/engine/RuleModels.kt` | `Rule` 末尾新增 `toastOnMatch: Boolean = false`（510） |
-+| `app/src/main/java/com/sheepskip/app/engine/RuleEngine.kt` | 无障碍路径 `completed` 成功分支 `post {}` 内按 `rule.toastOnMatch` 弹 Toast 显示规则名（229） |
-+| `app/src/main/java/com/sheepskip/app/priv/AutomationRuntime.kt` | 自动化路径 `completed` 回调 `handler.post {}` 内按 `rule.toastOnMatch` 弹 Toast（453） |
-+| `app/src/main/java/com/sheepskip/app/ui/pages/CustomRulesPage.kt` | 草稿加载/合并/展示/删除（71-88、143-172、217+）、`onEditBuilder/onEditDraft`、编辑分流 |
-+| `app/src/main/java/com/sheepskip/app/ui/pages/RulesPage.kt` | 新增 `onCreateCustomRule` 参数（86）、创建按钮（约 433-435）、移除成功 Toast（421-425） |
-+| `app/src/main/java/com/sheepskip/app/ui/pages/SavedLearningControls.kt` | `LearningCard` 高亮参数与柔光泛光 Canvas；`SavedLearningControls` 由 `pendingHighlight` + RESUMED 状态驱动 Animatable（3×500ms），其它进入不触发；新增所需 imports |
-+| `app/src/test/java/com/sheepskip/app/SettingsLayoutTest.kt` | 两处断言更新（见 3.7） |
++| `app/src/main/java/com/sheepskip/app/customrule/CustomRuleSpec.kt` | v2 规格模型（`toastOnMatch`、`scopeConfirmed`、`keyword`、`activityIds`、`selectorOverride`、`FinalAction.targetSelectorOverride`、滑动起点终点/方向/时长）、校验、默认命名、`effectiveTargetSelector`、`parseActivityLines`/`effectiveActivityIds` |
++| `app/src/main/java/com/sheepskip/app/customrule/CustomRuleCompiler.kt` | v2 规格 → 原生 GKD 文档：8 动作 + 旧版兼容、多 `activityIds`、目标定位规则、坐标/滑动比例、`_sheepskip` 元数据 |
++| `app/src/main/java/com/sheepskip/app/customrule/CustomRuleDraftStore.kt` | 草稿文件存储、`revision` 信号、结果类型 |
++| `app/src/main/java/com/sheepskip/app/customrule/CustomRuleTransfer.kt` | 自定义规则 GKD 兼容配置文件导出构造 |
++| `app/src/main/java/com/sheepskip/app/customrule/ElementSelectorBuilder.kt` | 快照节点 → GKD 选择器、`semanticIdentity`（去几何语义身份）、`effectiveSelector`、宽高/模糊条件生成 |
++| `app/src/main/java/com/sheepskip/app/customrule/ElementRuleSelectorDiff.kt` | 新旧快照元素选择器差异比较：按引号外顶层 `&&` 拆分属性，输出差异项与去变化值后的建议选择器 |
++| `app/src/main/java/com/sheepskip/app/customrule/RuleCreatorHandoff.kt` | 保存生效/草稿转规则的短时交接缓存 |
++| `app/src/main/java/com/sheepskip/app/customrule/RuleQuickTest.kt` | 规则快捷测试求值引擎（只读匹配元素条件） |
++| `app/src/main/java/com/sheepskip/app/customrule/SnapshotHitPicker.kt` | 快照选点命中集合与排序 |
++| `app/src/main/java/com/sheepskip/app/priv/TopActivityProbe.kt` | dumpsys 解析工具与单测对象；R42 起不再被运行时调用（悬浮层页面身份改由无障碍事件 className 提供） |
++| `app/src/main/java/com/sheepskip/app/ui/pages/RuleCreatorPage.kt` | 规则创建/编辑页：四步分组、匹配窗口/命中提示独立步骤、懒加载元素规则列表、快照更新与差异应用弹窗、目标定位规则编辑、快捷测试、草稿交接、保存停留页面 |
++| `app/src/main/java/com/sheepskip/app/ui/pages/RuleCreatorElements.kt` | 元素规则卡片：改名/删除/加号换新快照、匹配方式参数、匹配条件与目标定位规则文本框 |
++| `app/src/main/java/com/sheepskip/app/ui/pages/RuleCreatorSnapshot.kt` | 快照瀑布流选择弹窗与 ELEMENT/RANGE/POINT/SWIPE 四态选点查看器 |
++| `app/src/main/java/com/sheepskip/app/ui/pages/RuleTestDialogs.kt` | 快捷测试多选快照弹窗与结果弹窗 |
++| `app/src/main/java/com/sheepskip/app/ui/pages/SnapshotPager.kt` | 快照瀑布流每页 6 张懒加载分页状态 |
++| `app/src/test/java/com/sheepskip/app/ActivityDialogDisplayRegressionTest.kt` | R42 回归护栏（5 项）：事件入口页面记录必须先于 READY_FOR_DEVICE 提前返回、事件缓存优先、运行期无 dumpsys 探测等 |
++| `app/src/test/java/com/sheepskip/app/customrule/CustomRuleBuilderTest.kt` | 规格校验/选择器/编译/动作语义/导出往返等（23 项） |
++| `app/src/test/java/com/sheepskip/app/customrule/CustomRuleDraftStoreTest.kt` | 草稿存储单测（2 项） |
++| `app/src/test/java/com/sheepskip/app/customrule/ElementRuleSelectorDiffTest.kt` | 选择器差异对比（4 项，含快照 A/B 示例精确断言） |
++| `app/src/test/java/com/sheepskip/app/customrule/RuleQuickTestTest.kt` | 快捷测试引擎单测（6 项） |
++| `app/src/test/java/com/sheepskip/app/customrule/SnapshotHitPickerTest.kt` | 命中排序单测（4 项） |
++| `app/src/test/java/com/sheepskip/app/customrule/TargetSelectorOverrideTest.kt` | 目标元素定位规则手动覆盖编译/往返/校验（2 项） |
++| `app/src/test/java/com/sheepskip/app/engine/SubscriptionConcurrentRefreshTest.kt` | 订阅 10 秒超时与并发刷新（2 项） |
++| `app/src/test/java/com/sheepskip/app/priv/TopActivityProbeTest.kt` | TopActivityProbe 解析单测（2 项） |
++| `app/src/test/java/com/sheepskip/app/ui/pages/CustomRulesAddEntryTest.kt` | 自定义名单根页/应用规则页添加按钮与创建页预填（2 项） |
++| `app/src/test/java/com/sheepskip/app/ui/pages/RuleCreatorScrollPerformanceTest.kt` | 编辑页滚动性能护栏（2 项）：元素独立 Lazy 条目、关闭标题毛玻璃 |
++| `app/src/test/java/com/sheepskip/app/ui/pages/SnapshotPagerTest.kt` | 快照分页单测（1 项） |
++| `docs/CUSTOM_RULE_BUILDER.md` | 规则创建器 v2 最新使用与实现说明（四步分组、加号差异应用、目标定位规则、存储编译、测试边界） |
++| `docs/POSTMORTEM_ACTIVITY_DIALOG.md` | 悬浮层/Dialog 识别事故复盘（真机证据、AOSP 依据、术语更正、防复发清单） |
++| `docs/reapply/custom-modifications.patch` | 相对基线 `6cc0f13` 的统一补丁（本文件不计入补丁自身 diff） |
++| `docs/reapply/apply-custom-modifications.ps1` | 应用补丁脚本（默认 dry-run 校验，加 `-Apply` 写入） |
++| `docs/reapply/regenerate-patch.ps1` | 重新生成统一补丁脚本（自动排除补丁自身，可 `-Verify`） |
++| `docs/reapply/verify-patch.ps1` | 临时 worktree 验证补丁 apply 并逐文件 SHA256 比对 |
++| `docs/reapply/build-release.ps1` | 发布版构建脚本：`assembleRelease` + 单测 + 可选 `-LocalSign` / `-Install` |
++
++### 4.2 修改文件
++
++| 文件 | 主要改动 |
++|---|---|
++| `app/src/main/java/com/sheepskip/app/MainActivity.kt` | 规则创建/编辑/草稿状态与返回复位；`ruleCreatorNewPkg/ruleCreatorNewApp` 应用上下文预填；`CustomRulesPage.onCreateRule` 打开创建页；`customListPkg` 保存选中应用；R42 活动识别相关无回退 |
++| `app/src/main/java/com/sheepskip/app/SkipService.kt` | 移除官方签名闸门；R42 关键修复：`dispatchAccessibilityEvent` 在 `READY_FOR_DEVICE` 提前 return 前对 `TYPE_WINDOW_STATE_CHANGED` 调用 `recordDisplayFromEvent`；删除高频 `requestPrivilegedActivityProbe`；`newestResolvedActivity`/`resolveWindowActivity` 纯无障碍；`showCustomRuleToast` 复用 `SkipFeedbackOverlay` |
++| `app/src/main/java/com/sheepskip/app/ai/DirectMarkOverlay.kt` | 快照学习完成 Toast + `pendingHighlight` + `highlight_snapshot` 返回主界面；快照浮条/定格遮罩显示当前 Activity |
++| `app/src/main/java/com/sheepskip/app/data/Store.kt` | 自定义规则草稿读写/删除、默认命名、`saveCustomRuleV2`、规则命中记录 |
++| `app/src/main/java/com/sheepskip/app/engine/ForegroundUpdateChecks.kt` | 主订阅源上次更新成功/失败/时间持久化 |
++| `app/src/main/java/com/sheepskip/app/engine/GkdExecutionHost.kt` | 悬浮层窗口事件过滤（忽略本应用/系统窗口）、主引擎事件 activity 解析保持 R33 路径（R34/R35 同步已撤回） |
++| `app/src/main/java/com/sheepskip/app/engine/GkdRuleDocument.kt` | `learnedTap`/`toastOnMatch` 解析与回写、`customBuilder`、`changeCustom` 保护、未知元数据保留 |
++| `app/src/main/java/com/sheepskip/app/engine/LearningSnapshotStore.kt` | `pendingHighlight` 一次性点亮信号；`savedTimes` 轻量时间戳读取 |
++| `app/src/main/java/com/sheepskip/app/engine/RuleEngine.kt` | 规则命中 Toast 改为 `service.showCustomRuleToast(text)`（小气泡）；清除 R34/R35 的主引擎特权同步；显示层 Activity 解析 |
++| `app/src/main/java/com/sheepskip/app/engine/RuleModels.kt` | `Rule.toastOnMatch` 字段 |
++| `app/src/main/java/com/sheepskip/app/engine/SubscriptionClient.kt` | 订阅更新 10 秒超时与并发辅助 |
++| `app/src/main/java/com/sheepskip/app/engine/UpdateNetwork.kt` | `UpdateNetwork.RULE_TIMEOUT_MS = 10_000L` 与 `concurrently` 并发下载 |
++| `app/src/main/java/com/sheepskip/app/priv/AutomationRuntime.kt` | 自定义规则命中 Toast 走 `PureCompanionController.showSkipFeedback`（主线程 post，同伴不可用才回退系统 Toast） |
++| `app/src/main/java/com/sheepskip/app/ui/CollapsingHeader.kt` | `CollapsingTitle.enableBlur`、`SubpageHeader.glassBlur` 开关，用于编辑页关闭逐帧标题毛玻璃 |
++| `app/src/main/java/com/sheepskip/app/ui/pages/CustomRulesPage.kt` | 草稿显示/删除/编辑分流、导入导出、自定义名单根页与应用规则页的「添加自定义规则」按钮、`onCreateRule` 回调 |
++| `app/src/main/java/com/sheepskip/app/ui/pages/RulesPage.kt` | 快照学习入口/门禁、创建自定义规则按钮、规则页文案与布局；保留被注释的规则覆盖入口供恢复 |
++| `app/src/main/java/com/sheepskip/app/ui/pages/SavedLearningControls.kt` | 快照列表 3 秒呼吸高亮；快照选点顶部 Activity 显示 |
++| `app/src/test/java/com/sheepskip/app/SettingsLayoutTest.kt` | 与新行为一致的两处断言更新 |
++| `app/src/test/java/com/sheepskip/app/SkipFeedbackOverlayTest.kt` | 新增 `customRuleHitToastReusesTheSameSmallFeedbackBubble`（共 3 项） |
++| `app/src/test/java/com/sheepskip/app/engine/SnapshotLearningTest.kt` | 快照学习相关测试更新 |
 +
 +---
 +
@@ -8194,67 +8278,89 @@ index 0000000..fa3462d
 +### 5.1 工具链（来自仓库构建脚本）
 +
 +- Gradle Wrapper：9.9.1（`gradle/wrapper/gradle-wrapper.properties`）
-+- Android Gradle Plugin：9.4.1；Kotlin（compose/serialization 插件）：2.4.21（`build.gradle.kts:23-25`）
-+- `compileSdk = 37`、`minSdk = 24`、`targetSdk = 37`（`app/build.gradle.kts`）
-+- JDK：README 要求 JDK 17；本次实测使用 Android Studio 自带 JBR（OpenJDK 25.0.3）构建/单测通过。
-+- 需要 Android SDK Platform 37 已安装（`platforms/android-37.0`）。
++- Android Gradle Plugin：9.4.1；Kotlin（compose/serialization 插件）：2.4.21
++- `compileSdk = 37`、`minSdk = 24`、`targetSdk = 37`；`versionCode = 2026122705`、`versionName = "2.6.204"`
++- JDK：README 要求 JDK 17；本机实测 Android Studio 自带 JBR（OpenJDK 25.0.3）构建/单测通过（仅 `UpdateNetworkTest` 一处 HttpServer 行为差异失败）
++- 需要 Android SDK Platform 37 与 build-tools 36.0.0（`apksigner` / `zipalign`）。
 +
 +### 5.2 本地配置注意事项（Windows）
 +
-+1. `local.properties` 必须用**正斜杠**写 SDK 路径，`.properties` 会把 `\` 当转义，写成 `C:\Users\...` 会被 AGP 判为非法路径（`IOException: Invalid file path`）：
-+   ```
-+   sdk.dir=C:/Users/<you>/AppData/Local/Android/Sdk
-+   ```
-+2. 建议关闭行尾自动转换：`git config core.autocrlf false`。项目单测（如 `ReleaseNotesTest`）对文本文件做 SHA-256 字节比对，CRLF 检出会导致断言失败。若已用 CRLF 检出，在干净工作区执行 `git rm -r --cached . && git reset --hard`（会丢弃未提交修改，先备份/提交）。
++1. `local.properties` 必须用正斜杠写 SDK 路径：`sdk.dir=C:/androidsdk`（反斜杠会被 `.properties` 当转义）。
++2. 关闭行尾自动转换：`git config core.autocrlf false`。源码文本断言单测会按字节读取 `RulesPage.kt` / `SkipService.kt` 等文件，CRLF 会导致失败；用脚本改写 Kotlin 文件后务必确认保留 LF。
++3. 本仓库本地分支：`local/custom-modifications`（从官方 `6cc0f13` 切出，不 push）；每个 R 编号阶段均有本地 commit，可用 `git log --oneline` / `git reset --hard <sha>` 回退。
 +
 +### 5.3 应用补丁
 +
-+```bash
++```powershell
++# 1) 在基线提交上验证/应用（默认 dry-run；加 -Apply 写入）
++pwsh -File docs/reapply/apply-custom-modifications.ps1 -Apply
++
++# 2) 或手动：
 +git clone https://github.com/Daoqingjun/SheepSkip.git
 +cd SheepSkip
 +git checkout 6cc0f13
-+git apply --check <path>/custom-modifications.patch   # 先检查
-+git apply <path>/custom-modifications.patch
++git apply --check <path>/docs/reapply/custom-modifications.patch
++git apply <path>/docs/reapply/custom-modifications.patch
 +```
-+
-+补丁位于本仓库 `docs/reapply/custom-modifications.patch`（由当前工作区相对 `6cc0f13` 生成，包含全部新增文件与修改）。
 +
 +### 5.4 构建与测试命令
 +
-+```bash
-+# Windows
-+set JAVA_HOME=C:\Program Files\Android\Android Studio\jbr
-+set PATH=%JAVA_HOME%\bin;%PATH%
++```powershell
++# 设置 JDK
++$env:JAVA_HOME = "$env:ProgramFiles\Android\Android Studio\jbr"
++$env:Path = "$env:JAVA_HOME\bin;$env:Path"
 +
-+gradlew.bat :app:assembleDebug --no-daemon
-+gradlew.bat :app:testDebugUnitTest --no-daemon
++# Debug 构建与全量单测
++cmd /c "gradlew.bat :app:assembleDebug --no-daemon"
++cmd /c "gradlew.bat :app:testDebugUnitTest --no-daemon"
 +
-+# 仅本次新增/受影响用例
-+gradlew.bat :app:testDebugUnitTest --tests com.sheepskip.app.customrule.CustomRuleBuilderTest --tests com.sheepskip.app.customrule.CustomRuleDraftStoreTest --tests com.sheepskip.app.customrule.SnapshotHitPickerTest --tests com.sheepskip.app.SettingsLayoutTest --tests com.sheepskip.app.SnapshotLearningEntryTest --no-daemon
++# 发布版构建（R8 压缩）+ 单测；缺少正式 keystore 时再本机签名/安装
++pwsh -File docs/reapply/build-release.ps1 -LocalSign -Install
 +```
 +
-+产物：`app/build/outputs/apk/debug/app-debug.apk`（本次构建约 39.2 MB）。
++产物（本次 2026-12-29 构建）：
 +
-+### 5.5 本次验证基线（2026-12-29）
++| 产物 | 路径 | 大小/时间 | 说明 |
++|---|---|---|---|
++| Debug APK | `app/build/outputs/apk/debug/app-debug.apk` | 41.92 MB，19:19:16 | 含最新 R1–R46 改动 |
++| Release 未签名 | `app/build/outputs/apk/release/app-release-unsigned.apk` | 5.96 MB，19:24:44 | Gradle `assembleRelease` 原始产物（R8 压缩） |
++| Release 本机签名 | `app/build/outputs/apk/release/app-release-local-signed.apk` | 5.98 MB，19:25:09 | `zipalign -p 4` + `~/.android/debug.keystore` 签名；证书 SHA-256 `92e6231a…fca17c` 与原 debug 安装包一致，可覆盖安装 |
 +
-+- 新增/修改专项用例：`CustomRuleBuilderTest` 23/23、`SnapshotPagerTest` 1/1、`TopActivityProbeTest` 2/2、`SubscriptionConcurrentRefreshTest` 2/2、`ForegroundUpdateChecksTest` 14/14、`RuleQuickTestTest` 6/6、`CustomRuleDraftStoreTest` 2/2、`SnapshotHitPickerTest` 4/4、`SnapshotLearningTest` 119/119、`SettingsLayoutTest` 61/61、`SnapshotLearningEntryTest` 全部通过。
-+- 全量 `:app:testDebugUnitTest`（最终改动后运行）：1513 项，1 失败（5 跳过）——唯一失败为 `UpdateNetworkTest.manifestReadsRedirectedBodyAndRejectsHttpErrorsAndOversizedPayloads`，为本地 JDK 25 内置 HttpServer 行为差异导致（修复前基线同样失败，与本次改动无关；未在 JDK 17 下复测）。
-+- `:app:assembleDebug`：BUILD SUCCESSFUL（最终构建 2026-12-29 19:19:16，APK 约 41.92 MB）。
++**发布版签名说明**：`app/build.gradle.kts` 要求 `keystore/sheepskip-v2.jks` 与 Gradle 属性 `SHEEPSKIP_STORE_PASSWORD` / `SHEEPSKIP_KEY_PASSWORD` 才启用正式 `release` signingConfig；当前仓库未包含该 keystore/密码，因此 Gradle 输出未签名包。需要正式分发时放回 keystore 并设置上述属性重新执行 `build-release.ps1`（或 `gradlew :app:assembleRelease`），且按 `app/build.gradle.kts` 注释用 `apksigner --next-signer <旧 key> --lineage <lineage.bin>` 补 v3.1 轮换签名。`-LocalSign` 产出的包使用 Android debug key，仅适合本机自用/测试，不可作为正式发布签名。
++
++### 5.5 本次验证基线（2026-12-29 19:25）
++
++- 全量 `:app:testDebugUnitTest`：1528 项，1 失败 5 跳过。唯一失败为 `UpdateNetworkTest.manifestReadsRedirectedBodyAndRejectsHttpErrorsAndOversizedPayloads`（JDK 25 内置 HttpServer 行为差异，修复前基线同样失败，与本次改动无关）。
++- 新增/专项用例：`ElementRuleSelectorDiffTest` 4/4、`TargetSelectorOverrideTest` 2/2、`CustomRuleBuilderTest` 23/23、`SkipFeedbackOverlayTest` 3/3、`ActivityDialogDisplayRegressionTest` 5/5、`CustomRulesAddEntryTest` 2/2、`RuleCreatorScrollPerformanceTest` 2/2、`TopActivityProbeTest` 2/2、`SettingsLayoutTest` 61/61、`RuntimeCompatibilityTest` 27/27、`EngineSchedulingIntegrationTest` 36/36 等通过。
++- `:app:assembleDebug`：BUILD SUCCESSFUL（19:19:16，41.92 MB）。
++- `:app:assembleRelease`：BUILD SUCCESSFUL（19:24:44，R8 后 5.96 MB）；本地签名版 5.98 MB（19:25:09），已 `adb install -r` 到设备 `360ebfc6`（M098FE / Xiaomi HyperOS / Android 17，`versionName=2.6.204`、`versionCode=2026122705`、签名方案 v3）。
++- 真机取证结论：
++  - 悬浮层/底部弹窗页面身份由无障碍事件 `TYPE_WINDOW_STATE_CHANGED` 的 `className` 提供（实测 `com.luna.music` 事件 class 为 `com.luna.common.arch.page.fragment.dialog.actionsheet.DesignLabMorePanelBottomSheetDialog`），无需 Shizuku/ADB/root；之前依赖 dumpsys（mCurrentFocus 只有 MainActivity）是错误方向，详见 `docs/POSTMORTEM_ACTIVITY_DIALOG.md`。
++  - 已在真机关闭特权验证页面识别；R46 编辑页滚动优化已合入并包含在 19:24 的发布版中，滚动流畅度以用户实际手感为准（未做低端机基准）。
++- 补丁验证：`verify-patch.ps1` 在基线 `6cc0f13` 上 `git apply --check`/`git apply` 通过，逐文件 SHA256 0 差异（详见运行输出；补丁文件自身不在比对范围）。
++
++### 5.6 留档脚本
++
++| 脚本 | 用途 | 示例 |
++|---|---|---|
++| `docs/reapply/regenerate-patch.ps1` | 重新生成 `custom-modifications.patch`，自动排除自身；`-Verify` 同时验证 | `pwsh -File docs/reapply/regenerate-patch.ps1 -Baseline 6cc0f13 -Verify` |
++| `docs/reapply/verify-patch.ps1` | 用临时 git worktree 检出基线，apply 补丁并比对全部文件 SHA256 | `pwsh -File docs/reapply/verify-patch.ps1 -Baseline 6cc0f13` |
++| `docs/reapply/apply-custom-modifications.ps1` | 默认只 `git apply --check`，加 `-Apply` 才写入当前工作区 | `pwsh -File docs/reapply/apply-custom-modifications.ps1 -Apply` |
++| `docs/reapply/build-release.ps1` | `assembleRelease` + 单测 + 可选 `-LocalSign`（debug key 对齐签名）+ `-Install` | `pwsh -File docs/reapply/build-release.ps1 -LocalSign -Install` |
 +
 +---
 +
-+## 6. 已知限制与待真机验证
++## 6. 已知限制与注意事项
 +
-+1. **真机运行未验证**：当前环境无 Android 设备。以下仅通过编译/解析/目录构建测试，需在设备上实测：
-+   - `[parent=null]` 根锚点在真实窗口作为 `matches` 末位目标触发坐标点击/返回；
-+   - `position` 表达式 `width * fx` / `height * fy` 在根节点上的落点；
-+   - `excludeAllMatches` 在现网执行器中对整树命中的否决（不存在条件）、范围/宽高属性块在真实节点上的匹配；
-+   - `learnedTap` 对 USER 规则在 `TapContext` 路径的生效；坐标点击/返回与左滑等正常；
-+   - 快照学习完成后回到应用与 3 秒呼吸高亮的实际动画效果与触发时机。
-+2. **像素类条件**（范围/宽高）按快照像素编译，依赖快照来自当前设备；跨设备导入规格后可能因分辨率/密度不同失配（坐标点击已归一化不受影响）。
-+3. **草稿不参与备份导出**：`RuleBackup` 导出本机规则，`custom_rule_drafts.json` 为独立本机文件，重装/清数据丢失；草稿文件损坏时按空列表处理。
-+4. **草稿不显示启用开关**，内容完整保存自动启用；编辑完整规则改为不完整保存会移除原规则。
-+5. 若官方基线更新后 `UpdateNetworkTest` 仍失败，请以相同环境对照确认是否为环境问题。
++1. **正式发布签名材料缺失**：仓库无 `keystore/sheepskip-v2.jks` 及密码属性，Gradle 只能生成 `app-release-unsigned.apk`；当前可安装的 `app-release-local-signed.apk` 是 debug key 签名，仅限本机自用/测试，不能作为正式商店包分发。正式发布需要恢复正式 keystore + 属性，并按 `app/build.gradle.kts` 注释补 v3.1 签名轮换。
++2. **版本号未递增**：`versionName=2.6.204` / `versionCode=2026122705` 仍是基线值；如要对外发布，按 `app/build.gradle.kts` 注释规则递增 `versionCode`（并在更新清单中同步）。
++3. **环境相关单测失败**：`UpdateNetworkTest.manifestReadsRedirectedBodyAndRejectsHttpErrorsAndOversizedPayloads` 在 JDK 25 下失败、JDK 17 未复测，属基线已有环境差异。
++4. **UI 滚动性能未做多机基准**：R46 从结构上移除了单 item 大 Column 测量与编辑页逐帧 Haze 重模糊；具体手感需用户真机确认，低端机/高刷新率设备可能仍需进一步降低绘制层级。
++5. **像素类条件**（范围/宽高）按快照像素编译，跨设备导入可能因分辨率/密度不同失配；坐标点击/滑动已归一化不受影响。
++6. **草稿不参与备份导出**：`custom_rule_drafts.json` 为独立本机文件，重装/清数据丢失；草稿不显示启用开关，内容完整保存自动启用。
++7. **TopActivityProbe** 仅保留为解析工具与单测对象，运行时不再调用；不要重新把 dumpsys 探测作为页面身份来源（参见 `ActivityDialogDisplayRegressionTest`）。
++8. **自动化模式提示**：自定义规则命中 Toast 依赖 `PureCompanionController.showSkipFeedback`，同伴无障碍服务未绑定/作用域暂停时回退系统 Toast（尺寸可能与无障碍模式小气泡不同）。
++9. **无障碍事件入口顺序**：`recordDisplayFromEvent` 必须在 `READY_FOR_DEVICE` 分支提前 return 之前；调整 `dispatchAccessibilityEvent` 时先跑 `ActivityDialogDisplayRegressionTest`。
 +
 +---
 +
@@ -8262,48 +8368,48 @@ index 0000000..fa3462d
 +
 +### 7.1 推荐方式
 +
-+- 在自有 fork 中保留一条长期分支，提交记录建议按 R1–R7 分提交或单个提交均可；每次同步官方：
-+  ```bash
-+  git fetch upstream
-+  git checkout -b sync/upstream-2.6.x upstream/main
-+  git apply --3way docs/reapply/custom-modifications.patch
-+  # 解决冲突后构建 + 跑 5.4 的测试命令
++- 本地保留分支 `local/custom-modifications`（不 push），每次同步官方：
++  ```powershell
++  git fetch origin
++  git switch -c sync/upstream-2.6.x origin/main
++  pwsh -File docs/reapply/apply-custom-modifications.ps1 -Apply   # 或 git apply --3way docs/reapply/custom-modifications.patch
++  # 解决冲突后构建 + 跑 5.4 测试
 +  ```
-+- 也可用补丁文件：`git apply --check docs/reapply/custom-modifications.patch`，冲突时 `--3way` 或手工按第 2/3 节语义移植。
-+- 每次重新同步后，用 `git add -N <新文件> && git diff > docs/reapply/custom-modifications.patch && git reset` 重新生成补丁（避免 `git add -N` 时包含补丁自身）。
++- 如果只拿到补丁：在基线 `6cc0f13` 上 `pwsh -File docs/reapply/verify-patch.ps1` 先验证；冲突时 `git apply --3way` 或按第 2/3 节语义手工移植。
++- 修改完成后重新生成留档补丁并验证：
++  ```powershell
++  pwsh -File docs/reapply/regenerate-patch.ps1 -Baseline 6cc0f13 -Verify
++  ```
 +
 +### 7.2 冲突高风险文件与保留要点
 +
 +| 文件 | 需要保留/核对的行为 |
 +|---|---|
-+| `MainActivity.kt` | 新增 4 个规则编辑状态 + `customListPkg` 选中包状态及所有复位点；`readDirectMarkDestination` 读取 `highlight_snapshot` extra 写入 `LearningSnapshotStore.pendingHighlight`；`extraPage == 14` 优先级最高；`CustomRulesPage` 的 `onEditBuilder/onEditDraft`、学习页 `onCreateCustomRule`、`selectedPkg = customListPkg / onSelectPkg`；`RuleCreatorPage` 的 `onPersisted` 仅更新编辑身份而不关闭页面（保存后停留，退出只走 `onBack`）；`mainPage` 排除 `showRuleCreator`；**不要**恢复由 `open_learning_snapshot` 自动进入选点页（当前无发送方） |
-+| `Store.kt` | 新方法完整存在；`saveCustomRuleV2` 的「完整→编译启用 / 不完整→移除旧规则+写草稿」分支；锁内只做本地事务、repo reload 在锁外；保留 `localRulesLock` 用法 |
-+| `GkdRuleDocument.kt` | `learnedTap` 对所有来源解析；`toastOnMatch` 解析与 `withMetadata` 回写；`customBuilder`；`changeCustom` 仅拦截 `edit != null` 的 builder 规则（删除必须放行）；`withMetadata` 保留未知元数据键 |
-+| `RulesPage.kt` | `onCreateCustomRule` 参数与按钮；快照学习成功 Toast 已移除，失败与门禁提示保留 |
-+| `CustomRulesPage.kt` | 草稿分组/显示/删除；编辑按 `customBuilder` 分流；`onEditBuilder/onEditDraft` 回调；选中包状态改为受控 `selectedPkg` + `onSelectPkg`（由 MainActivity.customListPkg 保存，返回后恢复应用规则页）；R20 导入/导出按钮与弹窗（全选/按应用勾选导出为 GKD 兼容 JSON；导入 SAF 读取 + `parseBackup` + `importNativeRules` 合并） |
-+| `CustomRuleTransfer.kt` | R20 新增：`buildExport(models)` 通过 `GkdRuleDocument.fromModels` 输出 GKD 兼容订阅 JSON，保留 `_sheepskip` 元数据 |
-+| `RuleCreatorPage.kt` | 「规则描述」保留「命中时 Toast 提示」开关（`spec.toastOnMatch`）与持久化范围确认 `spec.scopeConfirmed`；保存生效不再弹「规则已生效」Toast，仅草稿保存提示；保存仍走 `Store.saveCustomRuleV2`；保存成功后不退出，`onPersisted` 同步编辑身份并回填 `outcome.spec`，仅返回退出；草稿补全保存/规则查不到时用 `RuleCreatorHandoff` 兜底并自动切换或重载重试；最终操作 8 动作芯片（点击自定义坐标 / 节点点击 / 中心点点击 / 长按自定义坐标 / 节点长按 / 中心点长按 / 返回 / 滑动拖线），按动作切换设置按钮与摘要；`SWIPE` 走拖线选点；节点类动作走元素选点；`CLICK/LONG_CLICK` 走坐标点选；触摸方式仅点击 / 中心点点击 / 旧版元素点击显示 |
-+| `CustomRuleSpec.kt` / `CustomRuleCompiler.kt` | `toastOnMatch`、`scopeConfirmed`、`ElementRule.selectorOverride`、`FinalAction.swipeStart/swipeEnd`、`ActionConfig.swipeDirection/swipeDurationMs`；`ActionType` 8 动作 + `LEGACY_CLICK` 兼容 + `@SerialName` 旧名（ELEMENT_CLICK→LEGACY_CLICK、CENTER_CLICK→CLICK_CENTER、COORDINATE_CLICK→CLICK）；点击/长按=根锚点+position 的 clickCenter/longClickCenter；中心点点击/长按=目标元素无 position；节点动作=clickNode/longClickNode；滑动=根锚点+两点屏幕比例 swipeArg；`effectiveSelector` 手动条件优先；`validate` 校验未确认的范围匹配 |
-+| `RuleCreatorElements.kt` / `ElementSelectorBuilder.kt` | 每条元素规则底部可编辑「匹配条件（GKD 选择器，可编辑）」文本框 +「恢复自动」；切换匹配方式/比较/数值/范围时清除 `selectorOverride`；`effectiveSelector` 统一供编译/校验/快捷测试使用；`identity(node,pkg,tree)` 对类名回退/重复标识追加框体尺寸 `[width=W && height=H]` + 目标层级 `[depth=D]`，仍重复追加 `[index=I]`、`[left=L && top=T]`，强唯一标识保持精简 |
-+| `RuleModels.kt` | `Rule.toastOnMatch: Boolean = false` 必须保留（新字段加在构造末尾，默认值兼容旧调用） |
-+| `RuleEngine.kt` / `AutomationRuntime.kt` | `completed` 成功分支按 `rule.toastOnMatch` 弹 Toast 显示规则名；保持 `RuleEngine.kt` 回调 `post {}`、`AutomationRuntime.kt` 回调 `handler.post {}` 的线程语义 |
-+| `RuleQuickTest.kt` / `RuleTestDialogs.kt` | 快捷测试引擎只读匹配元素条件（不触碰 `spec.action`）；多选瀑布流弹窗/结果弹窗；`SnapshotThumbCard` 改为 internal 并带 `selected` 参数；`formatSnapshotTime` 改 internal |
-+| `engine/LearningSnapshotStore.kt` | companion 保留 `pendingHighlight` 一次性信号；`revision/notice/openSnapshot` 原行为不变 |
-+| `SavedLearningControls.kt` | 仅由 `pendingHighlight` + RESUMED + 列表包含该快照触发 3×500ms 呼吸泛光，其它进入不触发；`LearningCard` 的 `latest/highlight` 与 `LSCard(padding = 0.dp)` 原结构（`SettingsLayoutTest` 断言依赖）；视觉为多层柔光泛光（非实心边框） |
-+| `DirectMarkOverlay.kt` | 学习完成分支：Toast + 写 `pendingHighlight` + Intent 带 `highlight_snapshot`（不带 `open_learning_snapshot`）拉起 MainActivity；其它分支（连续录制/AI 标记）的 startActivity 不动 |
-+| `SkipService.kt` | 官方签名闸门与 `signatureRejected` 必须保持移除；不要影响 `Toast` import 与其它用例 |
-+| `SettingsLayoutTest.kt` | 两处断言需与新行为一致（无 `signature_rejected` 诊断、无 `open_learning_snapshot` 自动打开） |
++| `SkipService.kt` | R42 核心：`dispatchAccessibilityEvent` 在 `READY_FOR_DEVICE` 提前 return 之前对 `TYPE_WINDOW_STATE_CHANGED` 调用 `recordDisplayFromEvent`；`newestResolvedActivity` 只读事件缓存；`resolveWindowActivity` 纯无障碍并优先事件确认的 Dialog；运行期不得出现 `requestPrivilegedActivityProbe(`、`TopActivityProbe.query`、`sheepskip-top-activity`；保留官方签名闸门移除与 `showCustomRuleToast` |
++| `RuleEngine.kt` | `displayActivity()` 顺序：`newestResolvedActivity()` → `resolveWindowActivity()` → `currentPageActivityForDisplay()` → 快照提示；`toastOnMatch` 调 `service.showCustomRuleToast(text)`；不要恢复 R34/R35 主引擎特权同步 |
++| `AutomationRuntime.kt` | `toastOnMatch` 在 `main.post` 中调用 `PureCompanionController.showSkipFeedback(text, null)`，失败才回退系统 Toast |
++| `CollapsingHeader.kt` | 保留 `CollapsingTitle.enableBlur` 与 `SubpageHeader.glassBlur` 参数及条件 `compatHazeSource`/`hazeBlur`；`RuleCreatorPage` 必须传 `glassBlur = false` |
++| `RuleCreatorPage.kt` | 四步分组 ① 规则描述 ② 匹配窗口与命中提示 ③ 规则配置 ④ 最终操作；`MatchWindowSection` 独立组件；元素规则必须用 `itemsIndexed(spec.elements, key = { _, item -> item.id })` 独立 Lazy item；加号换快照（`PickerDestination.UpdateElement`、`ViewerRequest.ReplaceElement`、`PendingRuleApply`、`ElementRuleSelectorDiff` 弹窗）；目标定位规则文本框与恢复自动；保存不退出页面 |
++| `RuleCreatorElements.kt` | `ElementRuleCard` 的 `onPickNewSnapshot` 加号按钮位于删除按钮左侧；条件文本框与模糊文本字段保持 |
++| `ElementRuleSelectorDiff.kt` / `ElementSelectorBuilder.kt` | 差异对比按引号外顶层 `&&` 拆属性，输出 `oldTerm 与 newTerm 不一致，可能是变化值` 与去变化属性建议选择器；`semanticIdentity` 去几何身份 |
++| `CustomRuleSpec.kt` / `CustomRuleCompiler.kt` | `FinalAction.targetSelectorOverride`、`effectiveTargetSelector`；旧数据默认 null；空白手动定位规则校验；`validate` 目标元素提示文案不得回退为旧逻辑 |
++| `CustomRulesPage.kt` / `RulesPage.kt` / `MainActivity.kt` | 自定义名单根页与应用规则页「添加自定义规则」按钮；`onCreateRule(pkg, appName)`；`ruleCreatorNewPkg/ruleCreatorNewApp` 预填与复位；`customListPkg` 选中应用状态；`RulesPage.AddActionButton` 保持 `private`（`SnapshotLearningEntryTest` 断言） |
++| `ElementRuleSelectorDiffTest.kt` 等新测试 | 保持随补丁保留；新增测试若断言文本结构，用 LF 行尾 |
++| `SkipFeedbackOverlay.kt` / `SkipFeedbackOverlayTest.kt` | 自定义规则命中复用同一个小气泡渲染器；`customRuleHitToastReusesTheSameSmallFeedbackBubble` 断言 `showCustomRuleToast` / `main.post` 调用 |
++| `docs/reapply/*.ps1` | 脚本路径均按 `$PSScriptRoot` 推导；`regenerate-patch.ps1` 必须排除补丁自身；`build-release.ps1` 不改正式签名配置 |
 +
 +### 7.3 回归验证清单
 +
-+1. 运行 5.4 中专项测试 + 全量单测（除已知环境用例外应全绿）。
-+2. `assembleDebug` 成功，生成 APK。
-+3. 真机/模拟器：
-+   - 自定义规则页可见「创建自定义规则」；新页面三区域正常；快照瀑布流/选点（小元素可选）、范围拖拽、坐标点选可用；
-+   - 新建默认名称「自定义规则1…」；不完整保存为草稿且无开关不能启动；补全后保存可启用运行；将完整规则改不完整保存后原规则停止执行；
-+   - 开启快照学习无 Toast；抓快照后提示「快照已保存」并回到羊跳跳学习页（不进入点选页）；最新一条呼吸高亮约 3 秒并显示「最新」；
-+   - 自签名 APK 无障碍服务正常启用，无「不是官方发布」提示；
-+   - 支付页/验证码页仍被动作守卫拦截。
++1. 运行 5.4 中全量单测（除已知 `UpdateNetworkTest` 环境用例外应全绿），尤其 `ActivityDialogDisplayRegressionTest`、`RuleCreatorScrollPerformanceTest`、`ElementRuleSelectorDiffTest`、`TargetSelectorOverrideTest`、`CustomRulesAddEntryTest`。
++2. `assembleDebug` 与 `assembleRelease` 成功；如做发布包，确认签名证书与版本号。
++3. 真机：
++   - 编辑规则页上下滑动流畅；元素规则仅可见卡片参与组合；标题无逐帧模糊卡顿；
++   - 元素规则卡 `+` → 快照瀑布流 → 选新快照 → 弹窗显示差异与建议选择器 → 取消不修改 / 确定后规则文本框更新为建议值；
++   - 中心点点击/长按等元素目标动作可编辑定位规则，留空时不能保存，恢复自动后恢复快照选择器；
++   - 规则创建页步骤显示 ① 规则描述 ② 匹配窗口与命中提示 ③ 规则配置 ④ 最终操作；
++   - 自定义名单根页与应用规则页均可见「添加自定义规则」；进入某应用的创建页预填该应用；
++   - 自定义规则命中提示与主程序跳过提示气泡大小一致；
++   - 悬浮层/底部弹窗场景悬浮条显示 Dialog 子类名（无需 Shizuku/ADB/root）。
 diff --git a/docs/POSTMORTEM_ACTIVITY_DIALOG.md b/docs/POSTMORTEM_ACTIVITY_DIALOG.md
 new file mode 100644
 index 0000000..fc13cfd
@@ -8428,3 +8534,212 @@ index 0000000..fc13cfd
 +- 16:54 R33 成功 → 17:00 R34 起在主引擎同步、dumpsys 解析、Shizuku 通道上反复试错至 17:50（R41），约 1 小时无效改动。
 +- 17:51 接入 `adb` 真机取证，17:54 一眼看到事件 className 与提前 return 问题，17:57 安装 R42 即成功。
 +- 教训：有真机可用时，第一步永远是打开 logcat/dumpsys 取证，而不是在代码里猜 ROM 行为。
+diff --git a/docs/reapply/apply-custom-modifications.ps1 b/docs/reapply/apply-custom-modifications.ps1
+new file mode 100644
+index 0000000..9407776
+--- /dev/null
++++ b/docs/reapply/apply-custom-modifications.ps1
+@@ -0,0 +1,26 @@
++# 在仓库工作区应用统一补丁（默认只 --check，加 -Apply 才实际写入）。
++# 用法：pwsh -File docs/reapply/apply-custom-modifications.ps1 [-RepoPath ...] [-PatchPath ...] [-Apply]
++param(
++    [string]$RepoPath = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path,
++    [string]$PatchPath = (Join-Path $PSScriptRoot 'custom-modifications.patch'),
++    [switch]$Apply
++)
++$ErrorActionPreference = 'Stop'
++$repo = (Resolve-Path -LiteralPath $RepoPath).Path
++$patch = [IO.Path]::GetFullPath($PatchPath)
++if (-not (Test-Path -LiteralPath $patch)) { throw "补丁不存在：$patch" }
++Push-Location $repo
++try {
++    & git apply --check $patch
++    if ($LASTEXITCODE -ne 0) { throw "git apply --check 失败：请确认当前在基线 6cc0f13 或补丁适用的提交上" }
++    if ($Apply) {
++        & git apply $patch 2>$null
++        if ($LASTEXITCODE -ne 0) { throw "git apply 失败" }
++        "patch applied: $patch"
++        & git status --short
++    } else {
++        "patch check passed (dry-run): $patch ；加 -Apply 实际应用"
++    }
++} finally {
++    Pop-Location
++}
+diff --git a/docs/reapply/build-release.ps1 b/docs/reapply/build-release.ps1
+new file mode 100644
+index 0000000..a8f59fe
+--- /dev/null
++++ b/docs/reapply/build-release.ps1
+@@ -0,0 +1,73 @@
++# 构建发布版（R8）：assembleRelease + 全量单测 + 可选本地签名/安装。
++# 正式发布签名：把 sheepskip-v2.jks 放到 <repo>/keystore/ 并设置 Gradle 属性/环境变量
++#   SHEEPSKIP_STORE_PASSWORD / SHEEPSKIP_KEY_PASSWORD，Gradle 会自动签名（reapply 见 app/build.gradle.kts）。
++# 缺正式 keystore 时 Gradle 产出 app-release-unsigned.apk；-LocalSign 会用本机 ~/.android/debug.keystore
++# 对齐并签名出 app-release-local-signed.apk，仅适合本机自用/测试，不用于正式分发。
++# 用法：pwsh -File docs/reapply/build-release.ps1 [-LocalSign] [-Install] [-SkipTests]
++param(
++    [string]$RepoPath = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path,
++    [string]$JavaHome = '',
++    [switch]$LocalSign,
++    [switch]$Install,
++    [switch]$SkipTests
++)
++$ErrorActionPreference = 'Stop'
++$repo = (Resolve-Path -LiteralPath $RepoPath).Path
++# 系统 JAVA_HOME 可能是 JDK 8（Gradle 9 要求 JVM 17+）：优先用 Android Studio 自带 JBR，
++# 也可通过 -JavaHome 指定。
++if (-not $JavaHome) {
++    $jbr = Join-Path $env:ProgramFiles 'Android\Android Studio\jbr'
++    if (Test-Path -LiteralPath $jbr) { $JavaHome = $jbr }
++    elseif ($env:JAVA_HOME) { $JavaHome = $env:JAVA_HOME }
++}
++if (-not $JavaHome -or -not (Test-Path -LiteralPath $JavaHome)) { throw "找不到 JDK 17+（请用 -JavaHome 指定）" }
++$env:JAVA_HOME = $JavaHome
++$env:Path = "$env:JAVA_HOME\bin;$env:Path"
++$outDir = Join-Path $repo 'app\build\outputs\apk\release'
++Push-Location $repo
++try {
++    & cmd /c "gradlew.bat :app:assembleRelease --no-daemon"
++    if ($LASTEXITCODE -ne 0) { throw "assembleRelease 失败" }
++    $unsigned = Join-Path $outDir 'app-release-unsigned.apk'
++    if (-not (Test-Path -LiteralPath $unsigned)) {
++        $signedRelease = Join-Path $outDir 'app-release.apk'
++        if (Test-Path -LiteralPath $signedRelease) {
++            "release signed by Gradle: $signedRelease $([math]::Round((Get-Item -LiteralPath $signedRelease).Length/1MB,2)) MB"
++        } else { throw "未找到发布 APK 输出" }
++    } else {
++        "release unsigned artifact: $unsigned $([math]::Round((Get-Item -LiteralPath $unsigned).Length/1MB,2)) MB"
++    }
++    if (-not $SkipTests) {
++        & cmd /c "gradlew.bat :app:testDebugUnitTest --no-daemon"
++        "unit tests exit=$LASTEXITCODE (已知唯一失败：UpdateNetworkTest 在 JDK 25 HttpServer 环境用例)"
++    }
++    if ($LocalSign -and (Test-Path -LiteralPath $unsigned)) {
++        $sdk = $null
++        $localProps = Join-Path $repo 'local.properties'
++        if (Test-Path -LiteralPath $localProps) {
++            $line = Get-Content -LiteralPath $localProps | Where-Object { $_ -match '^\s*sdk\.dir\s*=' } | Select-Object -First 1
++            if ($line) { $sdk = ($line -replace '^\s*sdk\.dir\s*=\s*', '').Trim() -replace '\\\\', '\' }
++        }
++        if (-not $sdk) { $sdk = $env:ANDROID_HOME }
++        if (-not $sdk -or -not (Test-Path -LiteralPath $sdk)) { throw "找不到 Android SDK（local.properties 或 ANDROID_HOME）" }
++        $bt = Get-ChildItem (Join-Path $sdk 'build-tools') -Directory | Sort-Object Name -Descending | Select-Object -First 1
++        if (-not $bt) { throw "找不到 build-tools" }
++        $ks = Join-Path $env:USERPROFILE '.android\debug.keystore'
++        if (-not (Test-Path -LiteralPath $ks)) { throw "找不到本机 debug.keystore：$ks" }
++        $aligned = Join-Path $outDir 'app-release-local-aligned.apk'
++        $signed = Join-Path $outDir 'app-release-local-signed.apk'
++        & (Join-Path $bt.FullName 'zipalign.exe') -p -f 4 $unsigned $aligned
++        if ($LASTEXITCODE -ne 0) { throw "zipalign 失败" }
++        & (Join-Path $bt.FullName 'apksigner.bat') sign --ks $ks --ks-pass pass:android --key-pass pass:android --ks-key-alias androiddebugkey --out $signed $aligned
++        if ($LASTEXITCODE -ne 0) { throw "apksigner 签名失败" }
++        & (Join-Path $bt.FullName 'apksigner.bat') verify --print-certs $signed | Select-String -Pattern 'SHA-256 digest' | ForEach-Object { $_.Line.Trim() }
++        "local signed release: $signed $([math]::Round((Get-Item -LiteralPath $signed).Length/1MB,2)) MB（本机 debug key，仅测试/自用）"
++        if ($Install) {
++            $adb = Join-Path $sdk 'platform-tools\adb.exe'
++            & $adb install -r $signed
++            if ($LASTEXITCODE -ne 0) { throw "adb install 失败" }
++        }
++    }
++} finally {
++    Pop-Location
++}
+diff --git a/docs/reapply/regenerate-patch.ps1 b/docs/reapply/regenerate-patch.ps1
+new file mode 100644
+index 0000000..b67ac1a
+--- /dev/null
++++ b/docs/reapply/regenerate-patch.ps1
+@@ -0,0 +1,34 @@
++# 重新生成相对基线的统一补丁（自动排除补丁文件自身，避免 apply 时冲突）。
++# 用法：pwsh -File docs/reapply/regenerate-patch.ps1 [-Baseline 6cc0f13] [-OutFile ...] [-Verify]
++param(
++    [string]$RepoPath = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path,
++    [string]$Baseline = '6cc0f13',
++    [string]$OutFile = (Join-Path $PSScriptRoot 'custom-modifications.patch'),
++    [switch]$Verify
++)
++$ErrorActionPreference = 'Stop'
++$repo = (Resolve-Path -LiteralPath $RepoPath).Path
++$out = [IO.Path]::GetFullPath($OutFile)
++$relOut = [IO.Path]::GetRelativePath($repo, $out).Replace('\', '/')
++Push-Location $repo
++try {
++    & git rev-parse --verify "$Baseline^{commit}" | Out-Null
++    if ($LASTEXITCODE -ne 0) { throw "基线提交不存在：$Baseline" }
++    # 未跟踪的新文件需要 intent-to-add 才会出现在 git diff 中；生成后恢复索引。
++    $untracked = @(& git ls-files --others --exclude-standard | Where-Object { $_ -and $_ -ne $relOut })
++    if ($untracked.Count -gt 0) {
++        & git add -N -- @untracked
++        if ($LASTEXITCODE -ne 0) { throw "git add -N 失败" }
++    }
++    & git diff $Baseline --binary "--output=$out" -- . ":(exclude)$relOut"
++    if ($LASTEXITCODE -ne 0) { throw "git diff 生成补丁失败" }
++    if ($untracked.Count -gt 0) { & git reset -q -- @untracked }
++    $bytes = (Get-Item -LiteralPath $out).Length
++    $lineCount = ([IO.File]::ReadAllLines($out, [Text.Encoding]::UTF8)).Count
++    "patch generated: $out bytes=$bytes lines=$lineCount baseline=$Baseline excluded=$relOut"
++} finally {
++    Pop-Location
++}
++if ($Verify) {
++    & (Join-Path $PSScriptRoot 'verify-patch.ps1') -RepoPath $repo -Baseline $Baseline -PatchPath $out
++}
+diff --git a/docs/reapply/verify-patch.ps1 b/docs/reapply/verify-patch.ps1
+new file mode 100644
+index 0000000..5d4b6ae
+--- /dev/null
++++ b/docs/reapply/verify-patch.ps1
+@@ -0,0 +1,52 @@
++# 在基线提交的临时 worktree 上验证统一补丁：git apply --check / git apply，并逐文件比对 SHA256。
++# 用法：pwsh -File docs/reapply/verify-patch.ps1 [-Baseline 6cc0f13] [-PatchPath ...]
++param(
++    [string]$RepoPath = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path,
++    [string]$Baseline = '6cc0f13',
++    [string]$PatchPath = (Join-Path $PSScriptRoot 'custom-modifications.patch')
++)
++$ErrorActionPreference = 'Stop'
++$repo = (Resolve-Path -LiteralPath $RepoPath).Path
++$patch = [IO.Path]::GetFullPath($PatchPath)
++if (-not (Test-Path -LiteralPath $patch)) { throw "补丁不存在：$patch" }
++$verify = Join-Path ([IO.Path]::GetTempPath()) ('sheepskip-verify-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
++$mismatch = 0; $compared = 0
++Push-Location $repo
++try {
++    & git worktree add --detach $verify $Baseline 2>&1 | Select-Object -Last 1
++    if ($LASTEXITCODE -ne 0) { throw "创建临时 worktree 失败" }
++    Push-Location $verify
++    try {
++        & git apply --check $patch
++        if ($LASTEXITCODE -ne 0) { throw "git apply --check 失败" }
++        & git apply $patch 2>$null
++        if ($LASTEXITCODE -ne 0) { throw "git apply 失败" }
++        $files = @()
++        $files += & git diff --name-only
++        $files += & git ls-files --others --exclude-standard
++        foreach ($f in ($files | Sort-Object -Unique)) {
++            if ($f -eq 'docs/reapply/custom-modifications.patch') { continue }
++            $a = Join-Path $verify $f
++            $b = Join-Path $repo $f
++            if (-not (Test-Path -LiteralPath $a) -or -not (Test-Path -LiteralPath $b)) {
++                "MISMATCH(missing) $f"; $mismatch++; continue
++            }
++            $ha = (Get-FileHash -LiteralPath $a -Algorithm SHA256).Hash
++            $hb = (Get-FileHash -LiteralPath $b -Algorithm SHA256).Hash
++            if ($ha -ne $hb) { "MISMATCH $f"; $mismatch++ }
++            $compared++
++        }
++        "patch verified: compared=$compared mismatches=$mismatch patch_bytes=$((Get-Item -LiteralPath $patch).Length)"
++        if ($mismatch -ne 0) { throw "补丁验证存在 $mismatch 个差异" }
++    } finally {
++        Pop-Location
++    }
++} finally {
++    if (Test-Path -LiteralPath $verify) {
++        Push-Location $repo
++        & git worktree remove --force $verify 2>$null
++        if (Test-Path -LiteralPath $verify) { Remove-Item -Recurse -Force -LiteralPath $verify -ErrorAction SilentlyContinue }
++        Pop-Location
++    }
++    Pop-Location
++}

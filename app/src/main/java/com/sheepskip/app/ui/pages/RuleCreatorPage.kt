@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -580,6 +579,7 @@ private fun RuleCreatorContent(
                     }
                 }
                 item {
+                    // ③ 规则配置：标题、添加按钮与全部元素规则卡片同处于这一张步骤卡内部。
                     LSCard {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("③ 规则配置", color = c.accentText, fontSize = 12.sp,
@@ -600,56 +600,56 @@ private fun RuleCreatorContent(
                                     color = c.textSecondary, fontSize = 12.sp)
                             }
                         } else {
-                            Text("全部元素规则需同时满足（AND）", color = c.textSecondary, fontSize = 12.sp)
+                            Column(verticalArrangement = Arrangement.spacedBy(LsSpace.rulesGap)) {
+                                Text("全部元素规则需同时满足（AND）", color = c.textSecondary, fontSize = 12.sp)
+                                spec.elements.forEachIndexed { index, rule ->
+                                    key(rule.id) {
+                                        ElementRuleCard(
+                                            rule = rule, index = index,
+                                            enabled = !saving && !loadingSnapshot,
+                                            onRename = { name ->
+                                                spec = spec.copy(elements = spec.elements.map { item ->
+                                                    if (item.id == rule.id) item.copy(name = name) else item
+                                                })
+                                            },
+                                            onModeChange = { mode -> changeMode(index, mode) },
+                                            onCompareChange = { op ->
+                                                spec = spec.copy(elements = spec.elements.map { item ->
+                                                    if (item.id == rule.id) item.copy(compare = op, selectorOverride = null) else item
+                                                })
+                                            },
+                                            onValueChange = { text ->
+                                                spec = spec.copy(elements = spec.elements.map { item ->
+                                                    if (item.id == rule.id) item.copy(value = text.toIntOrNull(), selectorOverride = null) else item
+                                                })
+                                            },
+                                            onKeywordChange = { text ->
+                                                spec = spec.copy(elements = spec.elements.map { item ->
+                                                    if (item.id == rule.id) item.copy(keyword = text, selectorOverride = null) else item
+                                                })
+                                            },
+                                            selectorText = ElementSelectorBuilder.effectiveSelector(rule),
+                                            customSelector = rule.selectorOverride != null,
+                                            onSelectorChange = { text ->
+                                                spec = spec.copy(elements = spec.elements.map { item ->
+                                                    if (item.id == rule.id) item.copy(selectorOverride = text) else item
+                                                })
+                                            },
+                                            onResetSelector = {
+                                                spec = spec.copy(elements = spec.elements.map { item ->
+                                                    if (item.id == rule.id) item.copy(selectorOverride = null) else item
+                                                })
+                                            },
+                                            onReselectRange = { openRangeViewer(index) },
+                                            onPickNewSnapshot = { beginPicker(PickerDestination.UpdateElement(index)) },
+                                            onDelete = {
+                                                spec = spec.copy(elements = spec.elements.filterNot { it.id == rule.id })
+                                            },
+                                        )
+                                    }
+                                }
+                            }
                         }
-                    }
-                }
-                // 每条元素规则作为独立 LazyColumn item：只组合/测量屏幕内可见的卡片，
-                // 不再把所有 ElementRuleCard 塞进同一个 item 的 Column 里造成整块测量卡顿。
-                itemsIndexed(spec.elements, key = { _, item -> item.id }) { index, rule ->
-                    LSCard {
-                        ElementRuleCard(
-                            rule = rule, index = index,
-                            enabled = !saving && !loadingSnapshot,
-                            onRename = { name ->
-                                spec = spec.copy(elements = spec.elements.map { item ->
-                                    if (item.id == rule.id) item.copy(name = name) else item
-                                })
-                            },
-                            onModeChange = { mode -> changeMode(index, mode) },
-                            onCompareChange = { op ->
-                                spec = spec.copy(elements = spec.elements.map { item ->
-                                    if (item.id == rule.id) item.copy(compare = op, selectorOverride = null) else item
-                                })
-                            },
-                            onValueChange = { text ->
-                                spec = spec.copy(elements = spec.elements.map { item ->
-                                    if (item.id == rule.id) item.copy(value = text.toIntOrNull(), selectorOverride = null) else item
-                                })
-                            },
-                            onKeywordChange = { text ->
-                                spec = spec.copy(elements = spec.elements.map { item ->
-                                    if (item.id == rule.id) item.copy(keyword = text, selectorOverride = null) else item
-                                })
-                            },
-                            selectorText = ElementSelectorBuilder.effectiveSelector(rule),
-                            customSelector = rule.selectorOverride != null,
-                            onSelectorChange = { text ->
-                                spec = spec.copy(elements = spec.elements.map { item ->
-                                    if (item.id == rule.id) item.copy(selectorOverride = text) else item
-                                })
-                            },
-                            onResetSelector = {
-                                spec = spec.copy(elements = spec.elements.map { item ->
-                                    if (item.id == rule.id) item.copy(selectorOverride = null) else item
-                                })
-                            },
-                            onReselectRange = { openRangeViewer(index) },
-                            onPickNewSnapshot = { beginPicker(PickerDestination.UpdateElement(index)) },
-                            onDelete = {
-                                spec = spec.copy(elements = spec.elements.filterNot { it.id == rule.id })
-                            },
-                        )
                     }
                 }
 

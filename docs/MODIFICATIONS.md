@@ -5,7 +5,7 @@
 > 完整的统一补丁见 `docs/reapply/custom-modifications.patch`（相对上述基线提交生成）。
 > **最终状态（2026-12-29 19:25 构建归档）**
 > - 本地分支 `local/custom-modifications`（不 push），最新改动 R1–R47，按 R 编号分 commit 留档；回退用 `git reset --hard <sha>`。
-> - Debug APK：41.92 MB，2026-12-29 19:19:16；Release：`app-release-unsigned.apk` 5.96 MB（19:24:44），本机 debug key 签名 `app-release-local-signed.apk` 5.98 MB（19:25:09，证书 SHA-256 `92e6231a…fca17c`），已安装 M098FE（Android 17 / SDK 37）。
+> - Debug APK：41.92 MB，2026-12-30 09:14:51；Release（R49/fork.2）：`app-release-unsigned.apk` 5.96 MB，本机 debug key 签名 `app-release-local-signed.apk` 5.98 MB（2026-12-30 09:17:44，证书 SHA-256 `92e6231a…fca17c`），Fork Release `v2.6.204-fork.2` 资产；设备 M098FE（Android 17 / SDK 37）。
 > - 单测：1528 项，仅既有 JDK 25 环境用例 `UpdateNetworkTest.manifestReadsRedirectedBodyAndRejectsHttpErrorsAndOversizedPayloads` 失败，5 跳过。
 > - 统一补丁与留档脚本：`docs/reapply/custom-modifications.patch`、`apply-custom-modifications.ps1`、`regenerate-patch.ps1`、`verify-patch.ps1`、`build-release.ps1`；本次已重新生成并验证。
 
@@ -63,6 +63,7 @@
 | R46 | 修复编辑自定义规则界面上下滑动卡顿 | ① 元素规则卡从单个 `item { LSCard { Column(...所有 ElementRuleCard...) } }` 拆成独立 `itemsIndexed(spec.elements, key = { _, item -> item.id })` 懒加载条目，回调按 `id` 更新元素，不再一次性组合/测量全部卡片；② `CollapsingTitle` 新增 `enableBlur`、`SubpageHeader` 新增 `glassBlur`，规则创建/编辑页传 `glassBlur = false`，关闭滚动时每帧对复杂表单内容的重模糊与 hazeSource 采集（标题退回实底渐隐，其它页面保持毛玻璃）；新增 `RuleCreatorScrollPerformanceTest` 2 项 |
 | R47 | 发布版构建、文档与留档脚本同步 | 完成 `:app:assembleRelease`（R8 后 `app-release-unsigned.apk` 5.96 MB，19:24:44）并用本机 debug keystore 对齐签名 `app-release-local-signed.apk` 5.98 MB（19:25:09，SHA-256 `92e6231a…fca17c`，已 adb 安装 M098FE）；重写 `docs/CUSTOM_RULE_BUILDER.md` 覆盖四步分组/加号差异应用/目标定位规则/提示气泡/滚动优化；重写 `docs/MODIFICATIONS.md` 第 4–7 节（最新文件清单、构建/测试/发布版签名说明、限制与重打要点）；新增 `docs/reapply/regenerate-patch.ps1`、`verify-patch.ps1`、`apply-custom-modifications.ps1`、`build-release.ps1` 并重新生成/验证统一补丁；单测 1528 项（1 既有 JDK 25 环境失败） |
 | R48 | 同步个人 Fork 并发布首版 Release | README 新增「分支来源与差异优化（Fork 说明）」与 Fork 更新日志；推送代码到 `https://github.com/Ghd-0802/SheepSkip`；构建并发布首版 Release `v2.6.204-fork.1`（APK + 统一补丁资产） |
+| R49 | 修正元素规则卡层级：回到第③步「规则配置」卡片内部 | R46 把元素规则拆成独立 `itemsIndexed` Lazy item 后视觉上跑到了第③步卡片外部；现恢复为单个 `item { LSCard { 标题 + 添加按钮 + Column(全部 ElementRuleCard) } }`，每张卡片 `key(rule.id)` 稳定复用并按 id 更新；保留 `glassBlur = false` 关闭编辑页标题逐帧毛玻璃的性能优化；更新 `RuleCreatorScrollPerformanceTest` 断言层级关系；README 差异表/更新日志与文档同步，Fork 发布 `v2.6.204-fork.2` |
 
 **未改动**：`UpdateChecker` 对下载更新包的签名校验（提示「安装包签名不符」，与 R7 不是同一处）；手动「打开快照」入口；快照学习/录制主流程；旧自定义规则字段编辑逻辑（仅对 v2 构建规则加了互斥保护）。
 
@@ -312,6 +313,14 @@ ow >= displayPageAt、无 fragment 缓存、无 ngine.post）。
   1. **元素列表非懒加载**：原来所有 `ElementRuleCard` 都放在同一个 `LazyColumn` item 的普通 `Column` 里，只要该 item 可见就要整体组合/测量，且编辑任何一项都会重建全部卡片。现改为独立的 `itemsIndexed(spec.elements, key = { _, item -> item.id })` Lazy 条目（每张卡片外层 `LSCard`），只组合/测量屏幕内可见的卡片；重命名、修改匹配方式/比较方式/数值/关键字/选择器/重置/删除均按 `rule.id` 定位更新，删除用 `filterNot { it.id == rule.id }`。
   2. **标题毛玻璃每帧重算**：`SubpageHeader` 通过 `compatHazeSource` 采集整页内容并在 `CollapsingTitle` 中以 16dp 半径实时模糊；规则编辑页是大量 OutlinedTextField/选择芯片的重表单，滚动时每帧重模糊和源层采集开销显著。`CollapsingTitle` 新增 `enableBlur: Boolean = true`，`SubpageHeader` 新增 `glassBlur: Boolean = true`，规则编辑页传 `glassBlur = false`：跳过 `compatHazeSource` 与 `hazeBlur`，标题回到实底渐隐，其它页面保持原有毛玻璃效果不变。
 - **验证**：新增 `RuleCreatorScrollPerformanceTest` 2/2（断言元素规则使用 `itemsIndexed` 独立条目、旧 `forEachIndexed` 整块写法已移除、编辑页传 `glassBlur = false` 且 `CollapsingTitle` 受 `enableBlur` 控制）；全量 1528 项，仅既有 JDK 25 `UpdateNetworkTest` 用例失败。
+- **后续修正（R49）**：R46 将元素规则拆成独立 Lazy item 后，卡片视觉上脱离了第③步「规则配置」卡片；R49 已将全部 `ElementRuleCard` 放回同一张 `LSCard` 内部（`key(rule.id)` 稳定复用，回调仍按 id 更新），保留 `glassBlur = false` 的标题毛玻璃优化，并同步修改 `RuleCreatorScrollPerformanceTest` 断言。
+
+### 2.30 元素规则层级回归第③步规则配置内部（R49）
+
+- **问题**：R46 为滚动性能把每条元素规则拆成独立 `itemsIndexed` 条目，每张卡片各自包 `LSCard`，导致元素规则卡视觉上位于第③步「规则配置」头部卡片之外，破坏了步骤层级。
+- **修正**：`RuleCreatorPage` 的第③步恢复为单个 `LazyColumn` item 内的一张 `LSCard`：内部依次为「③ 规则配置」标题行（含右上角 `+` 添加按钮）、空态提示或「全部元素规则需同时满足（AND）」以及 `Column` 包裹的全部 `ElementRuleCard`（`spec.elements.forEachIndexed` + `key(rule.id)`，回调按 `rule.id` 定位更新，删除用 `filterNot { it.id == rule.id }`）；不再使用 `itemsIndexed(spec.elements)`，移除该 import。
+- **性能保留**：`SubpageHeader(... glassBlur = false)` 与 `CollapsingTitle.enableBlur` 保持不变，编辑页不再逐帧重模糊；减少元素卡片数量（实际通常仅 1–3 条）时单卡内部 Column 测量成本可控。
+- **验证**：`RuleCreatorScrollPerformanceTest` 2/2 通过（改为断言元素规则不再作为独立 Lazy item、`ElementRuleCard` 位于「③ 规则配置」与 `FinalActionSection` 之间、仍保持 `glassBlur = false`）；全量 1528 项，仅既有 JDK 25 `UpdateNetworkTest` 失败。
 ### 2.2 默认名称与草稿（R2）
 
 - 新建规则页自动填名称「自定义规则N」：N 取最小未占用正整数，跨本机规则 `note` 与草稿名称去重（`CustomRuleSpecs.defaultRuleName` / `Store.nextCustomRuleName`）。

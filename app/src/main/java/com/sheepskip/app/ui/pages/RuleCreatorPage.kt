@@ -60,6 +60,7 @@ import com.sheepskip.app.customrule.ElementRuleSelectorDiff
 import com.sheepskip.app.customrule.FinalAction
 import com.sheepskip.app.customrule.MatchMode
 import com.sheepskip.app.customrule.NodeIdentity
+import com.sheepskip.app.customrule.OffsetClickMath
 import com.sheepskip.app.customrule.NormPoint
 import com.sheepskip.app.customrule.RegionRect
 import com.sheepskip.app.customrule.RuleQuickTest
@@ -112,6 +113,10 @@ private sealed interface ViewerRequest {
     data class PickPoint(override val snapshot: LearningSnapshot, val initial: NormPoint?) : ViewerRequest
     data class PickSwipe(override val snapshot: LearningSnapshot, val initialStart: NormPoint?, val initialEnd: NormPoint?) : ViewerRequest
     data class ReplaceElement(override val snapshot: LearningSnapshot, val elementIndex: Int) : ViewerRequest
+    /** 偏移点击第 1 步：选择目标元素。 */
+    data class OffsetElement(override val snapshot: LearningSnapshot, val initialNodeId: Int?) : ViewerRequest
+    /** 偏移点击第 2 步：在同一快照上点选偏移后的点击位置。 */
+    data class OffsetPoint(override val snapshot: LearningSnapshot, val element: NodeIdentity, val initialPoint: NormPoint?) : ViewerRequest
 }
 
 private data class PendingRuleApply(
@@ -411,6 +416,13 @@ private fun RuleCreatorContent(
                 viewer = when (spec.action.type) {
                     ActionType.SWIPE -> ViewerRequest.PickSwipe(snapshot, spec.action.swipeStart, spec.action.swipeEnd)
                     ActionType.CLICK, ActionType.LONG_CLICK -> ViewerRequest.PickPoint(snapshot, spec.action.point)
+                    ActionType.OFFSET_CLICK -> {
+                        val target = spec.action.targetElement
+                        val initialNode = target?.takeIf {
+                            it.snapshotSavedAt == snapshot.savedAt && it.windowId == snapshot.selectedWindow
+                        }?.nodeId
+                        ViewerRequest.OffsetElement(snapshot, initialNode)
+                    }
                     else -> ViewerRequest.PickElement(snapshot, target = true)
                 }
             }
@@ -437,6 +449,30 @@ private fun RuleCreatorContent(
                 val rule = spec.elements.getOrNull(request.elementIndex)
                 if (rule == null) error = "元素规则不存在，可能已被删除"
                 else prepareApplyRule(request.elementIndex, rule, result.identity)
+            }
+            is ViewerRequest.OffsetElement -> if (result is SnapshotPickResult.Element) {
+                // 第 1 步完成：记录目标元素，清掉旧偏移，立即进入第 2 步点选偏移后的点击位置。
+                spec = spec.copy(action = spec.action.copy(
+                    targetElement = result.identity,
+                    targetSelectorOverride = null,
+                    offsetXPercent = null,
+                    offsetYPercent = null,
+                ))
+                viewer = ViewerRequest.OffsetPoint(request.snapshot, result.identity, null)
+                error = null
+                return
+            }
+            is ViewerRequest.OffsetPoint -> if (result is SnapshotPickResult.Point) {
+                val element = spec.action.targetElement ?: request.element
+                val offset = OffsetClickMath.offsetPercent(element, request.snapshot.width, request.snapshot.height, result.point)
+                if (offset == null) {
+                    error = "无法计算偏移：目标元素缺少有效边界，请重新选择元素"
+                } else {
+                    spec = spec.copy(action = spec.action.copy(
+                        offsetXPercent = offset.first,
+                        offsetYPercent = offset.second,
+                    ))
+                }
             }
             is ViewerRequest.SelectRange -> if (result is SnapshotPickResult.Region) {
                 spec = spec.copy(elements = spec.elements.mapIndexed { i, item ->
@@ -542,6 +578,38 @@ private fun RuleCreatorContent(
                 snapshot = snapshot, mode = SnapshotPickMode.ELEMENT, title = "选择新快照中的元素",
                 isCurrent = isCurrent, onBack = { viewer = null }, onConfirm = ::onViewerConfirm,
             )
+            is ViewerRequest.OffsetElement -> SnapshotPickViewer(
+                snapshot = snapshot, mode = SnapshotPickMode.ELEMENT,
+                title = "第1步：选择目标元素",
+                isCurrent = isCurrent, onBack = { viewer = null }, onConfirm = ::onViewerConfirm,
+                initialNodeId = currentViewer.initialNodeId,
+            )
+            is ViewerRequest.OffsetPoint -> {
+                val element = currentViewer.element
+                val initial = run {
+                    val b = element.bounds
+                    val ox = spec.action.offsetXPercent
+                    val oy = spec.action.offsetYPercent
+                    if (b.size == 4 && ox != null && oy != null && snapshot.width > 0 && snapshot.height > 0) {
+                        val w = (b[2] - b[0]).toFloat()
+                        val h = (b[3] - b[1]).toFloat()
+                        if (w > 0f && h > 0f) {
+                            val cx = (b[0] + b[2]) / 2f
+                            val cy = (b[1] + b[3]) / 2f
+                            NormPoint(
+                                ((cx + w * ox / 100f) / snapshot.width).coerceIn(0f, 1f),
+                                ((cy + h * oy / 100f) / snapshot.height).coerceIn(0f, 1f),
+                            )
+                        } else null
+                    } else null
+                } ?: currentViewer.initialPoint
+                SnapshotPickViewer(
+                    snapshot = snapshot, mode = SnapshotPickMode.POINT,
+                    title = "第2步：点选偏移后的点击位置",
+                    isCurrent = isCurrent, onBack = { viewer = null }, onConfirm = ::onViewerConfirm,
+                    initialPoint = initial,
+                )
+            }
         }
         return
     }
@@ -926,7 +994,7 @@ private fun FinalActionSection(
         val actionOrder = listOf(
             ActionType.CLICK, ActionType.CLICK_NODE, ActionType.CLICK_CENTER,
             ActionType.LONG_CLICK, ActionType.LONG_CLICK_NODE, ActionType.LONG_CLICK_CENTER,
-            ActionType.BACK, ActionType.SWIPE,
+            ActionType.OFFSET_CLICK, ActionType.BACK, ActionType.SWIPE,
         )
         val options = if (type == ActionType.LEGACY_CLICK) actionOrder + ActionType.LEGACY_CLICK else actionOrder
         options.chunked(3).forEach { row ->
@@ -941,23 +1009,27 @@ private fun FinalActionSection(
         }
         val elementTargetActions = setOf(
             ActionType.CLICK_NODE, ActionType.CLICK_CENTER, ActionType.LONG_CLICK_NODE,
-            ActionType.LONG_CLICK_CENTER, ActionType.LEGACY_CLICK,
+            ActionType.LONG_CLICK_CENTER, ActionType.OFFSET_CLICK, ActionType.LEGACY_CLICK,
         )
         val pointActions = setOf(ActionType.CLICK, ActionType.LONG_CLICK)
         val needsElementTarget = type in elementTargetActions
         val needsPoint = type in pointActions
         val needsSwipe = type == ActionType.SWIPE
+        val needsOffset = type == ActionType.OFFSET_CLICK
         val needsTarget = needsElementTarget || needsPoint || needsSwipe
         if (type == null) {
             BuilderPillButton("设置目标", {}, Modifier.fillMaxWidth(), enabled = false)
             Text("请选择一种执行动作", color = c.textTertiary, fontSize = 12.sp)
         } else if (needsTarget) {
             val chosen = when {
+                needsOffset -> spec.action.targetElement != null &&
+                    spec.action.offsetXPercent != null && spec.action.offsetYPercent != null
                 needsPoint -> spec.action.point != null
                 needsSwipe -> spec.action.swipeStart != null && spec.action.swipeEnd != null
                 else -> spec.action.targetElement != null
             }
             val buttonLabel = when {
+                needsOffset -> if (chosen) "重新设置偏移点击（元素 + 坐标）" else "设置偏移点击（先选元素再选坐标）"
                 needsSwipe -> if (chosen) "重新绘制滑动线" else "设置滑动线"
                 needsPoint -> if (type == ActionType.LONG_CLICK) {
                     if (chosen) "重新设置长按位置" else "设置长按位置"
@@ -970,6 +1042,18 @@ private fun FinalActionSection(
                 Modifier.fillMaxWidth(), enabled = enabled, primary = true,
             )
             val summary = when (type) {
+                ActionType.OFFSET_CLICK -> {
+                    val element = spec.action.targetElement
+                    val ox = spec.action.offsetXPercent
+                    val oy = spec.action.offsetYPercent
+                    when {
+                        element == null -> "尚未设置偏移点击：先选目标元素，再点选偏移坐标"
+                        ox == null || oy == null -> "已选目标元素：${element.label()} · 还需点选偏移坐标"
+                        else -> "目标：${element.label()} · 偏移 X " +
+                            String.format(Locale.US, "%+.2f%%", ox) + " / Y " +
+                            String.format(Locale.US, "%+.2f%%", oy) + "（相对元素中心；宽度/高度 = 100%）"
+                    }
+                }
                 ActionType.CLICK -> spec.action.point?.let {
                     "点击位置：(${(it.fx * 100).roundToInt()}%, ${(it.fy * 100).roundToInt()}%)（窗口比例）"
                 } ?: "尚未设置点击位置"
@@ -1026,6 +1110,8 @@ private fun FinalActionSection(
             ActionType.LONG_CLICK -> Text("长按：在指定坐标位置触摸长按约 500 毫秒。",
                 color = c.textSecondary, fontSize = 11.sp, lineHeight = 16.sp)
             ActionType.CLICK_CENTER, ActionType.LONG_CLICK_CENTER -> Text("中心点点击 / 中心点长按：默认触摸匹配目标元素的当前中心，不发送节点点击事件；与「节点点击 / 节点长按」不同。",
+                color = c.textSecondary, fontSize = 11.sp, lineHeight = 16.sp)
+            ActionType.OFFSET_CLICK -> Text("偏移点击：第1步选择目标元素，第2步在快照上点选点击位置；以元素中心为原点按元素宽高换算偏移百分比，执行时获取命中元素当前中心并点击偏移后的位置。",
                 color = c.textSecondary, fontSize = 11.sp, lineHeight = 16.sp)
             ActionType.SWIPE -> Text("滑动：在快照上从起点拖到终点画出滑动线，记录方向与时长，触发时按屏幕比例执行。",
                 color = c.textSecondary, fontSize = 11.sp, lineHeight = 16.sp)
@@ -1084,7 +1170,8 @@ private fun FinalActionSection(
             )
             Spacer(Modifier.weight(1f))
         }
-        if (type == ActionType.CLICK || type == ActionType.CLICK_CENTER || type == ActionType.LEGACY_CLICK) {
+        if (type == ActionType.CLICK || type == ActionType.CLICK_CENTER ||
+            type == ActionType.OFFSET_CLICK || type == ActionType.LEGACY_CLICK) {
             LearnedTapFields(LearnedTap(config.tapRoute, config.tapMillis), enabled) { next ->
                 onSpecChange(spec.copy(config = config.copy(tapRoute = next.route, tapMillis = next.millis)))
             }

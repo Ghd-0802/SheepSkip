@@ -5,7 +5,7 @@
 > 完整的统一补丁见 `docs/reapply/custom-modifications.patch`（相对上述基线提交生成）。
 > **最终状态（2026-12-29 19:25 构建归档）**
 > - 本地分支 `local/custom-modifications`（不 push），最新改动 R1–R47，按 R 编号分 commit 留档；回退用 `git reset --hard <sha>`。
-> - Debug APK：41.92 MB，2026-12-30 09:14:51；Release（R49/fork.2）：`app-release-unsigned.apk` 5.96 MB，本机 debug key 签名 `app-release-local-signed.apk` 5.98 MB（2026-12-30 09:17:44，证书 SHA-256 `92e6231a…fca17c`），Fork Release `v2.6.204-fork.2` 资产；设备 M098FE（Android 17 / SDK 37）。
+> - Debug APK：41.92 MB，2026-12-30 09:26:14（含 R50 偏移点击，本地未推送）；Release（R49/fork.2）：`app-release-unsigned.apk` 5.96 MB，本机 debug key 签名 `app-release-local-signed.apk` 5.98 MB（2026-12-30 09:17:44，证书 SHA-256 `92e6231a…fca17c`），Fork Release `v2.6.204-fork.2` 资产；设备 M098FE（Android 17 / SDK 37）。
 > - 单测：1528 项，仅既有 JDK 25 环境用例 `UpdateNetworkTest.manifestReadsRedirectedBodyAndRejectsHttpErrorsAndOversizedPayloads` 失败，5 跳过。
 > - 统一补丁与留档脚本：`docs/reapply/custom-modifications.patch`、`apply-custom-modifications.ps1`、`regenerate-patch.ps1`、`verify-patch.ps1`、`build-release.ps1`；本次已重新生成并验证。
 
@@ -64,6 +64,7 @@
 | R47 | 发布版构建、文档与留档脚本同步 | 完成 `:app:assembleRelease`（R8 后 `app-release-unsigned.apk` 5.96 MB，19:24:44）并用本机 debug keystore 对齐签名 `app-release-local-signed.apk` 5.98 MB（19:25:09，SHA-256 `92e6231a…fca17c`，已 adb 安装 M098FE）；重写 `docs/CUSTOM_RULE_BUILDER.md` 覆盖四步分组/加号差异应用/目标定位规则/提示气泡/滚动优化；重写 `docs/MODIFICATIONS.md` 第 4–7 节（最新文件清单、构建/测试/发布版签名说明、限制与重打要点）；新增 `docs/reapply/regenerate-patch.ps1`、`verify-patch.ps1`、`apply-custom-modifications.ps1`、`build-release.ps1` 并重新生成/验证统一补丁；单测 1528 项（1 既有 JDK 25 环境失败） |
 | R48 | 同步个人 Fork 并发布首版 Release | README 新增「分支来源与差异优化（Fork 说明）」与 Fork 更新日志；推送代码到 `https://github.com/Ghd-0802/SheepSkip`；构建并发布首版 Release `v2.6.204-fork.1`（APK + 统一补丁资产） |
 | R49 | 修正元素规则卡层级：回到第③步「规则配置」卡片内部 | R46 把元素规则拆成独立 `itemsIndexed` Lazy item 后视觉上跑到了第③步卡片外部；现恢复为单个 `item { LSCard { 标题 + 添加按钮 + Column(全部 ElementRuleCard) } }`，每张卡片 `key(rule.id)` 稳定复用并按 id 更新；保留 `glassBlur = false` 关闭编辑页标题逐帧毛玻璃的性能优化；更新 `RuleCreatorScrollPerformanceTest` 断言层级关系；README 差异表/更新日志与文档同步，Fork 发布 `v2.6.204-fork.2` |
+| R50 | 最终操作新增「偏移点击」：快照两步选元素 + 点坐标，按元素中心与宽高计算偏移百分比，执行时取元素中心并点击偏移位置 | 新增 `ActionType.OFFSET_CLICK("偏移点击")` 与 `FinalAction.offsetXPercent/offsetYPercent`、`OffsetClickMath.offsetPercent`（快照点坐标 − 元素中心像素 ÷ 元素宽/高 × 100%）；创建页两步选点（`ViewerRequest.OffsetElement` 选元素 → `OffsetPoint` 同快照点坐标，点选时实时计算并保存偏移百分比，摘要展示 `目标 + X/Y 偏移%`）；编译为原生 `clickCenter` + `position.left = "width * (0.5 + ox/100)"`、`top = "height * (0.5 + oy/100)"`，运行时由 GKD `RulePositionCompilation` 按命中元素当前 `bounds` 计算；目标定位规则文本框、触摸方式/点击时长继续适用；校验缺元素/缺偏移/定位规则为空；新增 `OffsetClickTest` 3 项。按要求仅本地修改，未提交/推送 GitHub |
 
 **未改动**：`UpdateChecker` 对下载更新包的签名校验（提示「安装包签名不符」，与 R7 不是同一处）；手动「打开快照」入口；快照学习/录制主流程；旧自定义规则字段编辑逻辑（仅对 v2 构建规则加了互斥保护）。
 
@@ -321,6 +322,20 @@ ow >= displayPageAt、无 fragment 缓存、无 ngine.post）。
 - **修正**：`RuleCreatorPage` 的第③步恢复为单个 `LazyColumn` item 内的一张 `LSCard`：内部依次为「③ 规则配置」标题行（含右上角 `+` 添加按钮）、空态提示或「全部元素规则需同时满足（AND）」以及 `Column` 包裹的全部 `ElementRuleCard`（`spec.elements.forEachIndexed` + `key(rule.id)`，回调按 `rule.id` 定位更新，删除用 `filterNot { it.id == rule.id }`）；不再使用 `itemsIndexed(spec.elements)`，移除该 import。
 - **性能保留**：`SubpageHeader(... glassBlur = false)` 与 `CollapsingTitle.enableBlur` 保持不变，编辑页不再逐帧重模糊；减少元素卡片数量（实际通常仅 1–3 条）时单卡内部 Column 测量成本可控。
 - **验证**：`RuleCreatorScrollPerformanceTest` 2/2 通过（改为断言元素规则不再作为独立 Lazy item、`ElementRuleCard` 位于「③ 规则配置」与 `FinalActionSection` 之间、仍保持 `glassBlur = false`）；全量 1528 项，仅既有 JDK 25 `UpdateNetworkTest` 失败。
+
+### 2.31 最终操作新增「偏移点击」（R50）
+
+- **需求**：最终操作增加【偏移点击】；选择后在快照中分两步：第 1 步选择元素，第 2 步点选坐标，计算偏移百分比；最终执行时获取元素中心并点击偏移后的位置。
+- **偏移百分比定义**：第 1 步选中的元素在快照中的边界为 `(left, top, right, bottom)`，中心 `cx=(left+right)/2, cy=(top+bottom)/2`，宽 `w=right-left`、高 `h=bottom-top`；第 2 步点选坐标（快照归一化 `point.fx/fy`）换算像素 `px=point.fx*snapshotWidth, py=point.fy*snapshotHeight`；`offsetXPercent = (px-cx)/w*100`、`offsetYPercent = (py-cy)/h*100`（保留两位小数）。即元素宽度/高度分别为 X/Y 的 100%，中心为 0%。
+- **数据模型**：`ActionType` 新增 `OFFSET_CLICK("偏移点击")`；`FinalAction` 新增序列化字段 `offsetXPercent: Float?`、`offsetYPercent: Float?`（旧规则默认 null 兼容）；新增纯函数 `OffsetClickMath.offsetPercent(element, snapshotWidth, snapshotHeight, point)` 供创建页与单测共用。
+- **创建页交互**：④ 最终操作动作列表新增「偏移点击」芯片（与返回、滑动同处第三行）。点击「设置偏移点击（先选元素再选坐标）」→ 选快照 → `SnapshotPickViewer` 第 1 步标题「第1步：选择目标元素」→ 确认元素后清空旧偏移并自动进入第 2 步`第2步：点选偏移后的点击位置`（同一快照、POINT 模式，可显示旧偏移对应初始点）→ 点击确定后计算并保存偏移百分比；摘要展示 `目标：<元素label> · 偏移 X +25.00% / Y -12.50%（相对元素中心；宽度/高度 = 100%）`；保留目标元素定位规则文本框（手动覆盖/恢复自动）、LearnedTap 触摸方式/点击时长配置。
+- **编译与运行**：`CustomRuleCompiler` 将 OFFSET_CLICK 归入元素目标动作（目标选择器 = `effectiveTargetSelector`，即 `targetSelectorOverride` 优先），原生 action 仍为 `clickCenter`，并写入 `position`：
+  ```json
+  { "left": "width * 0.75000", "top": "height * 0.37500" }
+  ```
+  其中 `0.5 + offsetXPercent/100`、`0.5 + offsetYPercent/100`。GKD `RulePositionCompilation` 中 `left/top` 相对命中元素边界计算：`x = bounds.left + width * (0.5 + ox/100)`、`y = bounds.top + height * (0.5 + oy/100)`，等价于命中元素当前中心 + 偏移；随元素移动/尺寸变化自动跟随。meta `learnedTap` 同样包含 OFFSET_CLICK。
+- **校验**：`ActionType.OFFSET_CLICK` 要求目标元素存在、生效定位规则非空、偏移百分比非空且有限/在合理范围内；缺项提示「请设置偏移点击的目标元素」「请点选偏移坐标（先选元素再点选位置）」等；`tapActions` 点击时长校验包含 OFFSET_CLICK。
+- **验证**：新增 `OffsetClickTest` 3/3（偏移百分比按中心/宽高换算、编译 `clickCenter` 表达式与序列化往返、缺元素/缺坐标/空定位规则校验）；`CustomRuleBuilderTest` 23/23、`TargetSelectorOverrideTest` 2/2；全量 1531 项，仅既有 JDK 25 `UpdateNetworkTest` 失败，5 跳过；Debug APK 41.92 MB（2026-12-30 09:26:14）。**按要求未执行任何 GitHub 提交/推送/Release 操作。**
 ### 2.2 默认名称与草稿（R2）
 
 - 新建规则页自动填名称「自定义规则N」：N 取最小未占用正整数，跨本机规则 `note` 与草稿名称去重（`CustomRuleSpecs.defaultRuleName` / `Store.nextCustomRuleName`）。
@@ -752,7 +767,7 @@ ow >= displayPageAt、无 fragment 缓存、无 ngine.post）。
 
 ## 4. 涉及文件清单
 
-> 以下清单与 `docs/reapply/custom-modifications.patch`（相对基线 `6cc0f13`）一一对应：新增 34 个文件（含源码、测试、文档与留档脚本）、修改 21 个文件；共 55 个文件（补丁文件自身不计入 diff）。
+> 以下清单与 `docs/reapply/custom-modifications.patch`（相对基线 `6cc0f13`）一一对应：新增 35 个文件（含源码、测试、文档与留档脚本）、修改 21 个文件；共 56 个文件（补丁文件自身不计入 diff）。
 
 ### 4.1 新增文件
 
@@ -780,6 +795,7 @@ ow >= displayPageAt、无 fragment 缓存、无 ngine.post）。
 | `app/src/test/java/com/sheepskip/app/customrule/RuleQuickTestTest.kt` | 快捷测试引擎单测（6 项） |
 | `app/src/test/java/com/sheepskip/app/customrule/SnapshotHitPickerTest.kt` | 命中排序单测（4 项） |
 | `app/src/test/java/com/sheepskip/app/customrule/TargetSelectorOverrideTest.kt` | 目标元素定位规则手动覆盖编译/往返/校验（2 项） |
+| `app/src/test/java/com/sheepskip/app/customrule/OffsetClickTest.kt` | 偏移点击：偏移百分比换算、clickCenter 元素相对 position 编译/往返、缺元素/缺坐标/空定位规则校验（3 项） |
 | `app/src/test/java/com/sheepskip/app/engine/SubscriptionConcurrentRefreshTest.kt` | 订阅 10 秒超时与并发刷新（2 项） |
 | `app/src/test/java/com/sheepskip/app/priv/TopActivityProbeTest.kt` | TopActivityProbe 解析单测（2 项） |
 | `app/src/test/java/com/sheepskip/app/ui/pages/CustomRulesAddEntryTest.kt` | 自定义名单根页/应用规则页添加按钮与创建页预填（2 项） |

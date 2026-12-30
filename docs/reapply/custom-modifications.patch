@@ -1,8 +1,8 @@
 diff --git a/README.md b/README.md
-index 994fd50..71d603e 100644
+index 994fd50..d0880c7 100644
 --- a/README.md
 +++ b/README.md
-@@ -26,6 +26,42 @@
+@@ -26,6 +26,43 @@
  > **羊跳跳不是 GKD 官方应用**，与 GKD 项目无隶属关系。规则执行层内联了
  > [GKD](https://github.com/gkd-kit/gkd) v1.13.2 的源码并按 GPL-3.0 开源，详见 [上游说明](docs/UPSTREAM.md)。
  
@@ -18,7 +18,7 @@ index 994fd50..71d603e 100644
 +| 类别 | 优化内容 |
 +|---|---|
 +| 自定义规则创建器 v2 | 规则页新增规则创建入口：名称/备注/分类/次数重置、匹配窗口快照、元素规则、最终操作的完整创建与编辑流程；支持多元素 AND、存在/不存在/坐标范围/高度/宽度/模糊文本 6 种匹配方式、草稿可保存且内容不完整不能启动、保存后停留当前页继续编辑、规则快捷测试（多选快照只读校验元素命中，不执行动作） |
-+| 新建规则动作 | 8 种动作对齐：点击坐标、长按坐标、节点点击/长按、**元素中心点点击 / 中心点长按**（触摸命中元素当前中心）、滑动（快照拖线两点 + 方向/时长）、返回；旧版元素点击兼容 |
++| 新建规则动作 | 8 种动作对齐 + **偏移点击**：点击坐标、长按坐标、节点点击/长按、**元素中心点点击 / 中心点长按**（触摸命中元素当前中心）、**偏移点击**（快照两步：第1步选元素 → 第2步点选坐标，按元素中心与宽高换算 X/Y 偏移百分比，执行时取命中元素当前中心再偏移点击）、滑动（快照拖线两点 + 方向/时长）、返回；旧版元素点击兼容 |
 +| 自定义名单增强 | 支持 GKD 兼容配置文件按应用勾选导入/导出；根页（APP 列表）与进入某个应用后的规则页内均新增「添加自定义规则」按钮，应用内创建自动预填该应用；保留草稿显示/删除/返回恢复应用页 |
 +| 元素规则快照更新与差异对比 | 每条元素规则右上角（删除按钮左侧）新增 `+` 按钮：打开快照瀑布流选新快照 → 自动按语义身份匹配（多候选/找不到时进入快照点选）→ 对比新旧 GKD 选择器，逐项提示如 `height=88 与 height=33 不一致，可能是变化值`、`top=1229 与 top=1455 不一致，可能是变化值` → 展示去除变化值后的建议选择器（如 `[vid="c6c"][visibleToUser=true][width=285][depth=16][index=1][left=831]`）→ 取消或确定应用 |
 +| 定位规则可编辑 | 元素匹配条件文本框可手动编辑并「恢复自动」；元素类最终动作（中心点点击/长按等）新增「目标元素定位规则」文本框与恢复自动，留空阻止保存 |
@@ -34,6 +34,7 @@ index 994fd50..71d603e 100644
 +
 +- **2026-12-30 · v2.6.204-fork.1（首个 Fork Release）**：同步上游 `2.6.204`（`6cc0f13`）并合入上述全部差异优化；全量单测 1528 项（仅既有 JDK 25 环境用例 `UpdateNetworkTest` 失败，5 跳过）；真机 M098FE（Xiaomi HyperOS / Android 17）验证悬浮层 Dialog 页面识别（关闭特权）与自定义规则提示小气泡；提供 Debug/本地签名 Release APK 与统一补丁。
 +- **2026-12-30 · v2.6.204-fork.2**：修正元素规则卡视觉层级——卡片与标题「③ 规则配置」同处第③步规则配置卡片内部（不再拆到步骤卡外部），保留关闭标题毛玻璃的性能优化与 `key(rule.id)` 复用；文档与回归测试同步。
++- **2026-12-30 · 偏移点击（本地构建）**：最终操作新增「偏移点击」：快照内分两步（先选目标元素，再点选偏移后的点击位置），按元素中心为原点、元素宽高为 100% 计算 X/Y 偏移百分比（如 `X +25.00% / Y -12.50%`），编译为 `clickCenter` + 元素相对 `position: width*(0.5+ox), height*(0.5+oy)`，运行时按命中元素当前边界计算最终点击坐标。
 +- **2026-12-29 · R1–R47（内部迭代留档）**：按编号记录在 [docs/MODIFICATIONS.md](docs/MODIFICATIONS.md)，含每次构建产物、测试基线、事故复盘与重打补丁方法。
 +
 +### 注意事项
@@ -659,10 +660,10 @@ index 80fa578..7abdaa2 100644
  }
 diff --git a/app/src/main/java/com/sheepskip/app/customrule/CustomRuleCompiler.kt b/app/src/main/java/com/sheepskip/app/customrule/CustomRuleCompiler.kt
 new file mode 100644
-index 0000000..d0f95f6
+index 0000000..fdf2de4
 --- /dev/null
 +++ b/app/src/main/java/com/sheepskip/app/customrule/CustomRuleCompiler.kt
-@@ -0,0 +1,157 @@
+@@ -0,0 +1,169 @@
 +package com.sheepskip.app.customrule
 +
 +import com.sheepskip.app.engine.GkdRuleDocument
@@ -710,7 +711,7 @@ index 0000000..d0f95f6
 +        val action = requireNotNull(spec.action.type) { "请选择最终操作" }
 +        val target = when (action) {
 +            ActionType.CLICK_NODE, ActionType.CLICK_CENTER, ActionType.LONG_CLICK_NODE,
-+            ActionType.LONG_CLICK_CENTER, ActionType.LEGACY_CLICK -> {
++            ActionType.LONG_CLICK_CENTER, ActionType.OFFSET_CLICK, ActionType.LEGACY_CLICK -> {
 +                requireNotNull(spec.action.targetElement) { "请设置点击目标元素" }
 +                requireNotNull(CustomRuleSpecs.effectiveTargetSelector(spec.action)).also {
 +                    require(it.isNotBlank()) { "请填写目标元素定位规则" }
@@ -722,6 +723,7 @@ index 0000000..d0f95f6
 +        val nativeAction = when (action) {
 +            // 自定义位置点击 / 长按：根锚点 + position 比例坐标，触摸执行。
 +            ActionType.CLICK, ActionType.CLICK_CENTER -> "clickCenter"
++            ActionType.OFFSET_CLICK -> "clickCenter"
 +            ActionType.CLICK_NODE -> "clickNode"
 +            ActionType.LONG_CLICK, ActionType.LONG_CLICK_CENTER -> "longClickCenter"
 +            ActionType.LONG_CLICK_NODE -> "longClickNode"
@@ -745,7 +747,8 @@ index 0000000..d0f95f6
 +            put("remark", spec.remark)
 +            put("createdAt", createdAt)
 +            if (spec.toastOnMatch) put("toastOnMatch", true)
-+            if (action == ActionType.CLICK || action == ActionType.CLICK_CENTER || action == ActionType.LEGACY_CLICK) {
++            if (action == ActionType.CLICK || action == ActionType.CLICK_CENTER ||
++                action == ActionType.OFFSET_CLICK || action == ActionType.LEGACY_CLICK) {
 +                put("learnedTap", specJson.encodeToJsonElement(LearnedTap.serializer(),
 +                    LearnedTap(config.tapRoute, config.tapMillis)))
 +            }
@@ -767,6 +770,16 @@ index 0000000..d0f95f6
 +                put("position", buildJsonObject {
 +                    put("left", "width * " + decimal(point.fx))
 +                    put("top", "height * " + decimal(point.fy))
++                })
++            }
++            if (action == ActionType.OFFSET_CLICK) {
++                // GKD position 的 width/height 是当前命中元素（matches 末位目标元素）的边界：
++                // left/top 是相对元素左/上边的距离，因此 clickX = left + width * (0.5 + offsetX%)。
++                val ox = requireNotNull(spec.action.offsetXPercent) { "请点选偏移坐标（先选元素再点选位置）" }
++                val oy = requireNotNull(spec.action.offsetYPercent) { "请点选偏移坐标（先选元素再点选位置）" }
++                put("position", buildJsonObject {
++                    put("left", "width * " + decimal(0.5f + ox / 100f))
++                    put("top", "height * " + decimal(0.5f + oy / 100f))
 +                })
 +            }
 +            if (action == ActionType.SWIPE) {
@@ -903,10 +916,10 @@ index 0000000..49ba5cc
 +}
 diff --git a/app/src/main/java/com/sheepskip/app/customrule/CustomRuleSpec.kt b/app/src/main/java/com/sheepskip/app/customrule/CustomRuleSpec.kt
 new file mode 100644
-index 0000000..2c68bf0
+index 0000000..9bb9f50
 --- /dev/null
 +++ b/app/src/main/java/com/sheepskip/app/customrule/CustomRuleSpec.kt
-@@ -0,0 +1,328 @@
+@@ -0,0 +1,375 @@
 +package com.sheepskip.app.customrule
 +
 +import com.sheepskip.app.engine.SkipType
@@ -1030,6 +1043,8 @@ index 0000000..2c68bf0
 +    LONG_CLICK_NODE("节点长按"),
 +    /** 中心点长按：触摸目标元素当前中心长按（500ms）。 */
 +    LONG_CLICK_CENTER("中心点长按"),
++    /** 偏移点击：先选目标元素，再在快照点选坐标；以元素中心为原点按元素宽高计算偏移百分比。 */
++    OFFSET_CLICK("偏移点击"),
 +    /** 滑动：在快照上拖动划线记录起点/终点与方向，触发时按屏幕比例执行。 */
 +    SWIPE("滑动"),
 +    /** 返回：系统返回键。 */
@@ -1047,11 +1062,45 @@ index 0000000..2c68bf0
 +    val targetElement: NodeIdentity? = null,
 +    /** 手动编辑后的目标元素定位规则（GKD 选择器）；null 表示使用 targetElement.selector。 */
 +    val targetSelectorOverride: String? = null,
++    /** 偏移点击：相对目标元素中心的 X 偏移百分比（元素宽度 = 100%）。 */
++    val offsetXPercent: Float? = null,
++    /** 偏移点击：相对目标元素中心的 Y 偏移百分比（元素高度 = 100%）。 */
++    val offsetYPercent: Float? = null,
 +    val point: NormPoint? = null,
 +    /** SWIPE 起点/终点（相对快照宽高的归一化比例 0..1）。 */
 +    val swipeStart: NormPoint? = null,
 +    val swipeEnd: NormPoint? = null,
 +)
++
++/** 偏移点击的坐标换算：把快照上点选的坐标换算为相对目标元素中心的百分比偏移。 */
++object OffsetClickMath {
++    fun offsetPercent(
++        element: NodeIdentity,
++        snapshotWidth: Int,
++        snapshotHeight: Int,
++        point: NormPoint,
++    ): Pair<Float, Float>? {
++        if (snapshotWidth <= 0 || snapshotHeight <= 0) return null
++        val bounds = element.bounds
++        if (bounds.size != 4) return null
++        val left = bounds[0]
++        val top = bounds[1]
++        val right = bounds[2]
++        val bottom = bounds[3]
++        val width = right - left
++        val height = bottom - top
++        if (width <= 0 || height <= 0) return null
++        val centerX = (left + right) / 2f
++        val centerY = (top + bottom) / 2f
++        val pickedX = point.fx * snapshotWidth
++        val pickedY = point.fy * snapshotHeight
++        val offsetX = ((pickedX - centerX) / width * 100f)
++        val offsetY = ((pickedY - centerY) / height * 100f)
++        if (!offsetX.isFinite() || !offsetY.isFinite()) return null
++        fun round2(value: Float): Float = kotlin.math.round(value * 100f) / 100f
++        return round2(offsetX) to round2(offsetY)
++    }
++}
 +
 +@Serializable
 +data class ActionConfig(
@@ -1215,6 +1264,17 @@ index 0000000..2c68bf0
 +                if (target == null) issues += "请设置点击目标元素"
 +                else if (effectiveTargetSelector(action).isNullOrBlank()) issues += "请填写目标元素定位规则"
 +            }
++            ActionType.OFFSET_CLICK -> {
++                if (action.targetElement == null) issues += "请设置偏移点击的目标元素"
++                else if (effectiveTargetSelector(action).isNullOrBlank()) issues += "请填写目标元素定位规则"
++                val ox = action.offsetXPercent
++                val oy = action.offsetYPercent
++                if (ox == null || oy == null || !ox.isFinite() || !oy.isFinite()) {
++                    issues += "请点选偏移坐标（先选元素再点选位置）"
++                } else if (kotlin.math.abs(ox) > 10_000f || kotlin.math.abs(oy) > 10_000f) {
++                    issues += "偏移百分比超出合理范围"
++                }
++            }
 +            ActionType.BACK -> Unit
 +        }
 +        val config = spec.config
@@ -1226,7 +1286,7 @@ index 0000000..2c68bf0
 +        checkLong(config.matchTimeMs, Int.MAX_VALUE.toLong(), "匹配时长")
 +        checkLong(config.matchDelayMs, Int.MAX_VALUE.toLong(), "匹配延迟")
 +        if (config.maxCount != null && config.maxCount < 0) issues += "最多次数不能为负数"
-+        val tapActions = setOf(ActionType.CLICK, ActionType.CLICK_CENTER, ActionType.LEGACY_CLICK)
++        val tapActions = setOf(ActionType.CLICK, ActionType.CLICK_CENTER, ActionType.OFFSET_CLICK, ActionType.LEGACY_CLICK)
 +        if (action.type in tapActions && config.tapMillis !in 1..499) issues += "点击时长应为 1 至 499 毫秒"
 +        if (action.type == ActionType.SWIPE) {
 +            if (config.swipeDirection !in setOf("up", "down", "left", "right")) issues += "滑动方向无效"
@@ -3476,10 +3536,10 @@ index 0000000..a035d25
 +}
 diff --git a/app/src/main/java/com/sheepskip/app/ui/pages/RuleCreatorPage.kt b/app/src/main/java/com/sheepskip/app/ui/pages/RuleCreatorPage.kt
 new file mode 100644
-index 0000000..18ff7cf
+index 0000000..1f55f19
 --- /dev/null
 +++ b/app/src/main/java/com/sheepskip/app/ui/pages/RuleCreatorPage.kt
-@@ -0,0 +1,1125 @@
+@@ -0,0 +1,1212 @@
 +package com.sheepskip.app.ui.pages
 +
 +import android.widget.Toast
@@ -3542,6 +3602,7 @@ index 0000000..18ff7cf
 +import com.sheepskip.app.customrule.FinalAction
 +import com.sheepskip.app.customrule.MatchMode
 +import com.sheepskip.app.customrule.NodeIdentity
++import com.sheepskip.app.customrule.OffsetClickMath
 +import com.sheepskip.app.customrule.NormPoint
 +import com.sheepskip.app.customrule.RegionRect
 +import com.sheepskip.app.customrule.RuleQuickTest
@@ -3594,6 +3655,10 @@ index 0000000..18ff7cf
 +    data class PickPoint(override val snapshot: LearningSnapshot, val initial: NormPoint?) : ViewerRequest
 +    data class PickSwipe(override val snapshot: LearningSnapshot, val initialStart: NormPoint?, val initialEnd: NormPoint?) : ViewerRequest
 +    data class ReplaceElement(override val snapshot: LearningSnapshot, val elementIndex: Int) : ViewerRequest
++    /** 偏移点击第 1 步：选择目标元素。 */
++    data class OffsetElement(override val snapshot: LearningSnapshot, val initialNodeId: Int?) : ViewerRequest
++    /** 偏移点击第 2 步：在同一快照上点选偏移后的点击位置。 */
++    data class OffsetPoint(override val snapshot: LearningSnapshot, val element: NodeIdentity, val initialPoint: NormPoint?) : ViewerRequest
 +}
 +
 +private data class PendingRuleApply(
@@ -3893,6 +3958,13 @@ index 0000000..18ff7cf
 +                viewer = when (spec.action.type) {
 +                    ActionType.SWIPE -> ViewerRequest.PickSwipe(snapshot, spec.action.swipeStart, spec.action.swipeEnd)
 +                    ActionType.CLICK, ActionType.LONG_CLICK -> ViewerRequest.PickPoint(snapshot, spec.action.point)
++                    ActionType.OFFSET_CLICK -> {
++                        val target = spec.action.targetElement
++                        val initialNode = target?.takeIf {
++                            it.snapshotSavedAt == snapshot.savedAt && it.windowId == snapshot.selectedWindow
++                        }?.nodeId
++                        ViewerRequest.OffsetElement(snapshot, initialNode)
++                    }
 +                    else -> ViewerRequest.PickElement(snapshot, target = true)
 +                }
 +            }
@@ -3919,6 +3991,30 @@ index 0000000..18ff7cf
 +                val rule = spec.elements.getOrNull(request.elementIndex)
 +                if (rule == null) error = "元素规则不存在，可能已被删除"
 +                else prepareApplyRule(request.elementIndex, rule, result.identity)
++            }
++            is ViewerRequest.OffsetElement -> if (result is SnapshotPickResult.Element) {
++                // 第 1 步完成：记录目标元素，清掉旧偏移，立即进入第 2 步点选偏移后的点击位置。
++                spec = spec.copy(action = spec.action.copy(
++                    targetElement = result.identity,
++                    targetSelectorOverride = null,
++                    offsetXPercent = null,
++                    offsetYPercent = null,
++                ))
++                viewer = ViewerRequest.OffsetPoint(request.snapshot, result.identity, null)
++                error = null
++                return
++            }
++            is ViewerRequest.OffsetPoint -> if (result is SnapshotPickResult.Point) {
++                val element = spec.action.targetElement ?: request.element
++                val offset = OffsetClickMath.offsetPercent(element, request.snapshot.width, request.snapshot.height, result.point)
++                if (offset == null) {
++                    error = "无法计算偏移：目标元素缺少有效边界，请重新选择元素"
++                } else {
++                    spec = spec.copy(action = spec.action.copy(
++                        offsetXPercent = offset.first,
++                        offsetYPercent = offset.second,
++                    ))
++                }
 +            }
 +            is ViewerRequest.SelectRange -> if (result is SnapshotPickResult.Region) {
 +                spec = spec.copy(elements = spec.elements.mapIndexed { i, item ->
@@ -4024,6 +4120,38 @@ index 0000000..18ff7cf
 +                snapshot = snapshot, mode = SnapshotPickMode.ELEMENT, title = "选择新快照中的元素",
 +                isCurrent = isCurrent, onBack = { viewer = null }, onConfirm = ::onViewerConfirm,
 +            )
++            is ViewerRequest.OffsetElement -> SnapshotPickViewer(
++                snapshot = snapshot, mode = SnapshotPickMode.ELEMENT,
++                title = "第1步：选择目标元素",
++                isCurrent = isCurrent, onBack = { viewer = null }, onConfirm = ::onViewerConfirm,
++                initialNodeId = currentViewer.initialNodeId,
++            )
++            is ViewerRequest.OffsetPoint -> {
++                val element = currentViewer.element
++                val initial = run {
++                    val b = element.bounds
++                    val ox = spec.action.offsetXPercent
++                    val oy = spec.action.offsetYPercent
++                    if (b.size == 4 && ox != null && oy != null && snapshot.width > 0 && snapshot.height > 0) {
++                        val w = (b[2] - b[0]).toFloat()
++                        val h = (b[3] - b[1]).toFloat()
++                        if (w > 0f && h > 0f) {
++                            val cx = (b[0] + b[2]) / 2f
++                            val cy = (b[1] + b[3]) / 2f
++                            NormPoint(
++                                ((cx + w * ox / 100f) / snapshot.width).coerceIn(0f, 1f),
++                                ((cy + h * oy / 100f) / snapshot.height).coerceIn(0f, 1f),
++                            )
++                        } else null
++                    } else null
++                } ?: currentViewer.initialPoint
++                SnapshotPickViewer(
++                    snapshot = snapshot, mode = SnapshotPickMode.POINT,
++                    title = "第2步：点选偏移后的点击位置",
++                    isCurrent = isCurrent, onBack = { viewer = null }, onConfirm = ::onViewerConfirm,
++                    initialPoint = initial,
++                )
++            }
 +        }
 +        return
 +    }
@@ -4408,7 +4536,7 @@ index 0000000..18ff7cf
 +        val actionOrder = listOf(
 +            ActionType.CLICK, ActionType.CLICK_NODE, ActionType.CLICK_CENTER,
 +            ActionType.LONG_CLICK, ActionType.LONG_CLICK_NODE, ActionType.LONG_CLICK_CENTER,
-+            ActionType.BACK, ActionType.SWIPE,
++            ActionType.OFFSET_CLICK, ActionType.BACK, ActionType.SWIPE,
 +        )
 +        val options = if (type == ActionType.LEGACY_CLICK) actionOrder + ActionType.LEGACY_CLICK else actionOrder
 +        options.chunked(3).forEach { row ->
@@ -4423,23 +4551,27 @@ index 0000000..18ff7cf
 +        }
 +        val elementTargetActions = setOf(
 +            ActionType.CLICK_NODE, ActionType.CLICK_CENTER, ActionType.LONG_CLICK_NODE,
-+            ActionType.LONG_CLICK_CENTER, ActionType.LEGACY_CLICK,
++            ActionType.LONG_CLICK_CENTER, ActionType.OFFSET_CLICK, ActionType.LEGACY_CLICK,
 +        )
 +        val pointActions = setOf(ActionType.CLICK, ActionType.LONG_CLICK)
 +        val needsElementTarget = type in elementTargetActions
 +        val needsPoint = type in pointActions
 +        val needsSwipe = type == ActionType.SWIPE
++        val needsOffset = type == ActionType.OFFSET_CLICK
 +        val needsTarget = needsElementTarget || needsPoint || needsSwipe
 +        if (type == null) {
 +            BuilderPillButton("设置目标", {}, Modifier.fillMaxWidth(), enabled = false)
 +            Text("请选择一种执行动作", color = c.textTertiary, fontSize = 12.sp)
 +        } else if (needsTarget) {
 +            val chosen = when {
++                needsOffset -> spec.action.targetElement != null &&
++                    spec.action.offsetXPercent != null && spec.action.offsetYPercent != null
 +                needsPoint -> spec.action.point != null
 +                needsSwipe -> spec.action.swipeStart != null && spec.action.swipeEnd != null
 +                else -> spec.action.targetElement != null
 +            }
 +            val buttonLabel = when {
++                needsOffset -> if (chosen) "重新设置偏移点击（元素 + 坐标）" else "设置偏移点击（先选元素再选坐标）"
 +                needsSwipe -> if (chosen) "重新绘制滑动线" else "设置滑动线"
 +                needsPoint -> if (type == ActionType.LONG_CLICK) {
 +                    if (chosen) "重新设置长按位置" else "设置长按位置"
@@ -4452,6 +4584,18 @@ index 0000000..18ff7cf
 +                Modifier.fillMaxWidth(), enabled = enabled, primary = true,
 +            )
 +            val summary = when (type) {
++                ActionType.OFFSET_CLICK -> {
++                    val element = spec.action.targetElement
++                    val ox = spec.action.offsetXPercent
++                    val oy = spec.action.offsetYPercent
++                    when {
++                        element == null -> "尚未设置偏移点击：先选目标元素，再点选偏移坐标"
++                        ox == null || oy == null -> "已选目标元素：${element.label()} · 还需点选偏移坐标"
++                        else -> "目标：${element.label()} · 偏移 X " +
++                            String.format(Locale.US, "%+.2f%%", ox) + " / Y " +
++                            String.format(Locale.US, "%+.2f%%", oy) + "（相对元素中心；宽度/高度 = 100%）"
++                    }
++                }
 +                ActionType.CLICK -> spec.action.point?.let {
 +                    "点击位置：(${(it.fx * 100).roundToInt()}%, ${(it.fy * 100).roundToInt()}%)（窗口比例）"
 +                } ?: "尚未设置点击位置"
@@ -4508,6 +4652,8 @@ index 0000000..18ff7cf
 +            ActionType.LONG_CLICK -> Text("长按：在指定坐标位置触摸长按约 500 毫秒。",
 +                color = c.textSecondary, fontSize = 11.sp, lineHeight = 16.sp)
 +            ActionType.CLICK_CENTER, ActionType.LONG_CLICK_CENTER -> Text("中心点点击 / 中心点长按：默认触摸匹配目标元素的当前中心，不发送节点点击事件；与「节点点击 / 节点长按」不同。",
++                color = c.textSecondary, fontSize = 11.sp, lineHeight = 16.sp)
++            ActionType.OFFSET_CLICK -> Text("偏移点击：第1步选择目标元素，第2步在快照上点选点击位置；以元素中心为原点按元素宽高换算偏移百分比，执行时获取命中元素当前中心并点击偏移后的位置。",
 +                color = c.textSecondary, fontSize = 11.sp, lineHeight = 16.sp)
 +            ActionType.SWIPE -> Text("滑动：在快照上从起点拖到终点画出滑动线，记录方向与时长，触发时按屏幕比例执行。",
 +                color = c.textSecondary, fontSize = 11.sp, lineHeight = 16.sp)
@@ -4566,7 +4712,8 @@ index 0000000..18ff7cf
 +            )
 +            Spacer(Modifier.weight(1f))
 +        }
-+        if (type == ActionType.CLICK || type == ActionType.CLICK_CENTER || type == ActionType.LEGACY_CLICK) {
++        if (type == ActionType.CLICK || type == ActionType.CLICK_CENTER ||
++            type == ActionType.OFFSET_CLICK || type == ActionType.LEGACY_CLICK) {
 +            LearnedTapFields(LearnedTap(config.tapRoute, config.tapMillis), enabled) { next ->
 +                onSpecChange(spec.copy(config = config.copy(tapRoute = next.route, tapMillis = next.millis)))
 +            }
@@ -4605,7 +4752,6 @@ index 0000000..18ff7cf
 +        }
 +    }
 +}
-\ No newline at end of file
 diff --git a/app/src/main/java/com/sheepskip/app/ui/pages/RuleCreatorSnapshot.kt b/app/src/main/java/com/sheepskip/app/ui/pages/RuleCreatorSnapshot.kt
 new file mode 100644
 index 0000000..0d1b579
@@ -6836,6 +6982,112 @@ index 0000000..2ed108e
 +        assertEquals("[vid=\"x\"][visibleToUser=true]", result.proposedSelector)
 +    }
 +}
+diff --git a/app/src/test/java/com/sheepskip/app/customrule/OffsetClickTest.kt b/app/src/test/java/com/sheepskip/app/customrule/OffsetClickTest.kt
+new file mode 100644
+index 0000000..2161a89
+--- /dev/null
++++ b/app/src/test/java/com/sheepskip/app/customrule/OffsetClickTest.kt
+@@ -0,0 +1,100 @@
++package com.sheepskip.app.customrule
++
++import com.sheepskip.app.ai.AiSnapshotNode
++import com.sheepskip.app.engine.ActionKind
++import com.sheepskip.app.engine.GkdRuleDocument
++import com.sheepskip.app.engine.SkipType
++import kotlinx.serialization.encodeToString
++import kotlinx.serialization.json.Json
++import kotlinx.serialization.json.buildJsonObject
++import kotlinx.serialization.json.put
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertNotNull
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class OffsetClickTest {
++    private fun node(id: Int, pid: Int, vararg attrs: Pair<String, Any>) = AiSnapshotNode(id, pid, buildJsonObject {
++        for ((key, value) in attrs) when (value) {
++            is Int -> put(key, value)
++            is Boolean -> put(key, value)
++            else -> put(key, value.toString())
++        }
++    })
++
++    private val mute = node(1, 0,
++        "vid" to "btn_mute", "name" to "android.widget.Button", "text" to "静音",
++        "left" to 100, "top" to 200, "right" to 180, "bottom" to 260, "width" to 80, "height" to 60,
++        "visibleToUser" to true)
++    private fun identity(node: AiSnapshotNode) = requireNotNull(
++        ElementSelectorBuilder.identityOf(node, "com.demo.app", 1000L, 5))
++    private val window = SnapshotRef(1000L, 5, "com.demo.app", "com.demo.app.MainActivity", 1080, 2400)
++
++    @Test fun offsetPercentIsRelativeToElementCenterAndSize() {
++        val el = identity(mute)
++        // 元素中心 (140,230)，宽 80 高 60；快照 1080x2400。
++        val rightDown = requireNotNull(OffsetClickMath.offsetPercent(el, 1080, 2400, NormPoint(160f / 1080f, 245f / 2400f)))
++        assertEquals(25f, rightDown.first, 0.001f)
++        assertEquals(25f, rightDown.second, 0.001f)
++        val topLeft = requireNotNull(OffsetClickMath.offsetPercent(el, 1080, 2400, NormPoint(100f / 1080f, 200f / 2400f)))
++        assertEquals(-50f, topLeft.first, 0.001f)
++        assertEquals(-50f, topLeft.second, 0.001f)
++        val center = requireNotNull(OffsetClickMath.offsetPercent(el, 1080, 2400, NormPoint(140f / 1080f, 230f / 2400f)))
++        assertEquals(0f, center.first, 0.001f)
++        assertEquals(0f, center.second, 0.001f)
++        assertNull(OffsetClickMath.offsetPercent(el.copy(bounds = emptyList()), 1080, 2400, NormPoint(0.5f, 0.5f)))
++        assertNull(OffsetClickMath.offsetPercent(el, 0, 2400, NormPoint(0.5f, 0.5f)))
++    }
++
++    @Test fun offsetClickCompilesToElementRelativeClickCenterPosition() {
++        val spec = CustomRuleSpec(
++            pkg = "com.demo.app", appName = "Demo", name = "偏移点击静音",
++            skipType = SkipType.FEATURE.key, matchWindow = window,
++            elements = listOf(ElementRule("1", "元素规则1", identity(mute), MatchMode.EXISTS)),
++            action = FinalAction(
++                type = ActionType.OFFSET_CLICK,
++                targetElement = identity(mute),
++                offsetXPercent = 25f,
++                offsetYPercent = -12.5f,
++            ),
++        )
++        assertTrue(CustomRuleSpecs.validate(spec).isEmpty())
++        val rule = GkdRuleDocument.load(CustomRuleCompiler.compile(spec, "user:com.demo.app:80", 80L, 6)).models.single()
++        rule.compile()
++        assertTrue(rule.valid)
++        assertEquals(ActionKind.CLICK_CENTER, rule.actionKind)
++        val json = requireNotNull(rule.nativeRuleJson)
++        // clickX = left + width * (0.5 + 0.25) = 100 + 80*0.75 = 160；clickY = top + height*(0.5-0.125) = 200+60*0.375=222.5
++        assertTrue(json.contains("width * 0.75000"))
++        assertTrue(json.contains("height * 0.37500"))
++        assertTrue(json.contains("[vid=\\\"btn_mute\\\"][visibleToUser=true]"))
++        val restored = requireNotNull(GkdRuleDocument.customBuilder(rule))
++        assertEquals(ActionType.OFFSET_CLICK, restored.action.type)
++        assertEquals(25f, restored.action.offsetXPercent)
++        assertEquals(-12.5f, restored.action.offsetYPercent)
++        assertEquals(identity(mute), restored.action.targetElement)
++        val roundTrip = Json.decodeFromString(CustomRuleSpec.serializer(), Json.encodeToString(CustomRuleSpec.serializer(), spec))
++        assertEquals(ActionType.OFFSET_CLICK, roundTrip.action.type)
++        assertEquals(25f, roundTrip.action.offsetXPercent)
++        assertEquals(-12.5f, roundTrip.action.offsetYPercent)
++    }
++
++    @Test fun offsetClickRequiresElementAndPickedPoint() {
++        val base = CustomRuleSpec(
++            pkg = "com.demo.app", appName = "Demo", name = "偏移点击",
++            matchWindow = window,
++            elements = listOf(ElementRule("1", "元素1", identity(mute), MatchMode.EXISTS)),
++            action = FinalAction(ActionType.OFFSET_CLICK, targetElement = identity(mute)),
++        )
++        val missingPoint = CustomRuleSpecs.validate(base)
++        assertTrue(missingPoint.any { it.contains("请点选偏移坐标") })
++        val missingElement = CustomRuleSpecs.validate(base.copy(action = base.action.copy(targetElement = null)))
++        assertTrue(missingElement.any { it.contains("请设置偏移点击的目标元素") })
++        val ok = base.copy(action = base.action.copy(offsetXPercent = 10f, offsetYPercent = -5f))
++        assertTrue(CustomRuleSpecs.validate(ok).isEmpty())
++        val blankTarget = ok.copy(action = ok.action.copy(targetSelectorOverride = "   "))
++        assertTrue(CustomRuleSpecs.validate(blankTarget).any { it.contains("请填写目标元素定位规则") })
++        assertNotNull(OffsetClickMath.offsetPercent(ok.action.targetElement!!, 1080, 2400, NormPoint(0.5f, 0.5f)))
++    }
++}
 diff --git a/app/src/test/java/com/sheepskip/app/customrule/RuleQuickTestTest.kt b/app/src/test/java/com/sheepskip/app/customrule/RuleQuickTestTest.kt
 new file mode 100644
 index 0000000..238bc8b
@@ -7508,10 +7760,10 @@ index 0000000..019ad28
 +- 已知边界：像素类条件（范围/宽高）按快照像素编译，跨设备可能失配；草稿不进备份导出，重装/清数据会丢失；大模型自动化/性能指标以当前真机为准，未做低端机基准。
 diff --git a/docs/MODIFICATIONS.md b/docs/MODIFICATIONS.md
 new file mode 100644
-index 0000000..efcb825
+index 0000000..e083512
 --- /dev/null
 +++ b/docs/MODIFICATIONS.md
-@@ -0,0 +1,960 @@
+@@ -0,0 +1,976 @@
 +# SheepSkip 定制修改总说明（复现 / 随官方更新重打）
 +
 +> 适用基线：官方仓库 `https://github.com/Daoqingjun/SheepSkip`，版本 2.6.204，提交 `6cc0f13`（`main`）。
@@ -7519,7 +7771,7 @@ index 0000000..efcb825
 +> 完整的统一补丁见 `docs/reapply/custom-modifications.patch`（相对上述基线提交生成）。
 +> **最终状态（2026-12-29 19:25 构建归档）**
 +> - 本地分支 `local/custom-modifications`（不 push），最新改动 R1–R47，按 R 编号分 commit 留档；回退用 `git reset --hard <sha>`。
-+> - Debug APK：41.92 MB，2026-12-30 09:14:51；Release（R49/fork.2）：`app-release-unsigned.apk` 5.96 MB，本机 debug key 签名 `app-release-local-signed.apk` 5.98 MB（2026-12-30 09:17:44，证书 SHA-256 `92e6231a…fca17c`），Fork Release `v2.6.204-fork.2` 资产；设备 M098FE（Android 17 / SDK 37）。
++> - Debug APK：41.92 MB，2026-12-30 09:26:14（含 R50 偏移点击，本地未推送）；Release（R49/fork.2）：`app-release-unsigned.apk` 5.96 MB，本机 debug key 签名 `app-release-local-signed.apk` 5.98 MB（2026-12-30 09:17:44，证书 SHA-256 `92e6231a…fca17c`），Fork Release `v2.6.204-fork.2` 资产；设备 M098FE（Android 17 / SDK 37）。
 +> - 单测：1528 项，仅既有 JDK 25 环境用例 `UpdateNetworkTest.manifestReadsRedirectedBodyAndRejectsHttpErrorsAndOversizedPayloads` 失败，5 跳过。
 +> - 统一补丁与留档脚本：`docs/reapply/custom-modifications.patch`、`apply-custom-modifications.ps1`、`regenerate-patch.ps1`、`verify-patch.ps1`、`build-release.ps1`；本次已重新生成并验证。
 +
@@ -7578,6 +7830,7 @@ index 0000000..efcb825
 +| R47 | 发布版构建、文档与留档脚本同步 | 完成 `:app:assembleRelease`（R8 后 `app-release-unsigned.apk` 5.96 MB，19:24:44）并用本机 debug keystore 对齐签名 `app-release-local-signed.apk` 5.98 MB（19:25:09，SHA-256 `92e6231a…fca17c`，已 adb 安装 M098FE）；重写 `docs/CUSTOM_RULE_BUILDER.md` 覆盖四步分组/加号差异应用/目标定位规则/提示气泡/滚动优化；重写 `docs/MODIFICATIONS.md` 第 4–7 节（最新文件清单、构建/测试/发布版签名说明、限制与重打要点）；新增 `docs/reapply/regenerate-patch.ps1`、`verify-patch.ps1`、`apply-custom-modifications.ps1`、`build-release.ps1` 并重新生成/验证统一补丁；单测 1528 项（1 既有 JDK 25 环境失败） |
 +| R48 | 同步个人 Fork 并发布首版 Release | README 新增「分支来源与差异优化（Fork 说明）」与 Fork 更新日志；推送代码到 `https://github.com/Ghd-0802/SheepSkip`；构建并发布首版 Release `v2.6.204-fork.1`（APK + 统一补丁资产） |
 +| R49 | 修正元素规则卡层级：回到第③步「规则配置」卡片内部 | R46 把元素规则拆成独立 `itemsIndexed` Lazy item 后视觉上跑到了第③步卡片外部；现恢复为单个 `item { LSCard { 标题 + 添加按钮 + Column(全部 ElementRuleCard) } }`，每张卡片 `key(rule.id)` 稳定复用并按 id 更新；保留 `glassBlur = false` 关闭编辑页标题逐帧毛玻璃的性能优化；更新 `RuleCreatorScrollPerformanceTest` 断言层级关系；README 差异表/更新日志与文档同步，Fork 发布 `v2.6.204-fork.2` |
++| R50 | 最终操作新增「偏移点击」：快照两步选元素 + 点坐标，按元素中心与宽高计算偏移百分比，执行时取元素中心并点击偏移位置 | 新增 `ActionType.OFFSET_CLICK("偏移点击")` 与 `FinalAction.offsetXPercent/offsetYPercent`、`OffsetClickMath.offsetPercent`（快照点坐标 − 元素中心像素 ÷ 元素宽/高 × 100%）；创建页两步选点（`ViewerRequest.OffsetElement` 选元素 → `OffsetPoint` 同快照点坐标，点选时实时计算并保存偏移百分比，摘要展示 `目标 + X/Y 偏移%`）；编译为原生 `clickCenter` + `position.left = "width * (0.5 + ox/100)"`、`top = "height * (0.5 + oy/100)"`，运行时由 GKD `RulePositionCompilation` 按命中元素当前 `bounds` 计算；目标定位规则文本框、触摸方式/点击时长继续适用；校验缺元素/缺偏移/定位规则为空；新增 `OffsetClickTest` 3 项。按要求仅本地修改，未提交/推送 GitHub |
 +
 +**未改动**：`UpdateChecker` 对下载更新包的签名校验（提示「安装包签名不符」，与 R7 不是同一处）；手动「打开快照」入口；快照学习/录制主流程；旧自定义规则字段编辑逻辑（仅对 v2 构建规则加了互斥保护）。
 +
@@ -7835,6 +8088,20 @@ index 0000000..efcb825
 +- **修正**：`RuleCreatorPage` 的第③步恢复为单个 `LazyColumn` item 内的一张 `LSCard`：内部依次为「③ 规则配置」标题行（含右上角 `+` 添加按钮）、空态提示或「全部元素规则需同时满足（AND）」以及 `Column` 包裹的全部 `ElementRuleCard`（`spec.elements.forEachIndexed` + `key(rule.id)`，回调按 `rule.id` 定位更新，删除用 `filterNot { it.id == rule.id }`）；不再使用 `itemsIndexed(spec.elements)`，移除该 import。
 +- **性能保留**：`SubpageHeader(... glassBlur = false)` 与 `CollapsingTitle.enableBlur` 保持不变，编辑页不再逐帧重模糊；减少元素卡片数量（实际通常仅 1–3 条）时单卡内部 Column 测量成本可控。
 +- **验证**：`RuleCreatorScrollPerformanceTest` 2/2 通过（改为断言元素规则不再作为独立 Lazy item、`ElementRuleCard` 位于「③ 规则配置」与 `FinalActionSection` 之间、仍保持 `glassBlur = false`）；全量 1528 项，仅既有 JDK 25 `UpdateNetworkTest` 失败。
++
++### 2.31 最终操作新增「偏移点击」（R50）
++
++- **需求**：最终操作增加【偏移点击】；选择后在快照中分两步：第 1 步选择元素，第 2 步点选坐标，计算偏移百分比；最终执行时获取元素中心并点击偏移后的位置。
++- **偏移百分比定义**：第 1 步选中的元素在快照中的边界为 `(left, top, right, bottom)`，中心 `cx=(left+right)/2, cy=(top+bottom)/2`，宽 `w=right-left`、高 `h=bottom-top`；第 2 步点选坐标（快照归一化 `point.fx/fy`）换算像素 `px=point.fx*snapshotWidth, py=point.fy*snapshotHeight`；`offsetXPercent = (px-cx)/w*100`、`offsetYPercent = (py-cy)/h*100`（保留两位小数）。即元素宽度/高度分别为 X/Y 的 100%，中心为 0%。
++- **数据模型**：`ActionType` 新增 `OFFSET_CLICK("偏移点击")`；`FinalAction` 新增序列化字段 `offsetXPercent: Float?`、`offsetYPercent: Float?`（旧规则默认 null 兼容）；新增纯函数 `OffsetClickMath.offsetPercent(element, snapshotWidth, snapshotHeight, point)` 供创建页与单测共用。
++- **创建页交互**：④ 最终操作动作列表新增「偏移点击」芯片（与返回、滑动同处第三行）。点击「设置偏移点击（先选元素再选坐标）」→ 选快照 → `SnapshotPickViewer` 第 1 步标题「第1步：选择目标元素」→ 确认元素后清空旧偏移并自动进入第 2 步`第2步：点选偏移后的点击位置`（同一快照、POINT 模式，可显示旧偏移对应初始点）→ 点击确定后计算并保存偏移百分比；摘要展示 `目标：<元素label> · 偏移 X +25.00% / Y -12.50%（相对元素中心；宽度/高度 = 100%）`；保留目标元素定位规则文本框（手动覆盖/恢复自动）、LearnedTap 触摸方式/点击时长配置。
++- **编译与运行**：`CustomRuleCompiler` 将 OFFSET_CLICK 归入元素目标动作（目标选择器 = `effectiveTargetSelector`，即 `targetSelectorOverride` 优先），原生 action 仍为 `clickCenter`，并写入 `position`：
++  ```json
++  { "left": "width * 0.75000", "top": "height * 0.37500" }
++  ```
++  其中 `0.5 + offsetXPercent/100`、`0.5 + offsetYPercent/100`。GKD `RulePositionCompilation` 中 `left/top` 相对命中元素边界计算：`x = bounds.left + width * (0.5 + ox/100)`、`y = bounds.top + height * (0.5 + oy/100)`，等价于命中元素当前中心 + 偏移；随元素移动/尺寸变化自动跟随。meta `learnedTap` 同样包含 OFFSET_CLICK。
++- **校验**：`ActionType.OFFSET_CLICK` 要求目标元素存在、生效定位规则非空、偏移百分比非空且有限/在合理范围内；缺项提示「请设置偏移点击的目标元素」「请点选偏移坐标（先选元素再点选位置）」等；`tapActions` 点击时长校验包含 OFFSET_CLICK。
++- **验证**：新增 `OffsetClickTest` 3/3（偏移百分比按中心/宽高换算、编译 `clickCenter` 表达式与序列化往返、缺元素/缺坐标/空定位规则校验）；`CustomRuleBuilderTest` 23/23、`TargetSelectorOverrideTest` 2/2；全量 1531 项，仅既有 JDK 25 `UpdateNetworkTest` 失败，5 跳过；Debug APK 41.92 MB（2026-12-30 09:26:14）。**按要求未执行任何 GitHub 提交/推送/Release 操作。**
 +### 2.2 默认名称与草稿（R2）
 +
 +- 新建规则页自动填名称「自定义规则N」：N 取最小未占用正整数，跨本机规则 `note` 与草稿名称去重（`CustomRuleSpecs.defaultRuleName` / `Store.nextCustomRuleName`）。
@@ -8266,7 +8533,7 @@ index 0000000..efcb825
 +
 +## 4. 涉及文件清单
 +
-+> 以下清单与 `docs/reapply/custom-modifications.patch`（相对基线 `6cc0f13`）一一对应：新增 34 个文件（含源码、测试、文档与留档脚本）、修改 21 个文件；共 55 个文件（补丁文件自身不计入 diff）。
++> 以下清单与 `docs/reapply/custom-modifications.patch`（相对基线 `6cc0f13`）一一对应：新增 35 个文件（含源码、测试、文档与留档脚本）、修改 21 个文件；共 56 个文件（补丁文件自身不计入 diff）。
 +
 +### 4.1 新增文件
 +
@@ -8294,6 +8561,7 @@ index 0000000..efcb825
 +| `app/src/test/java/com/sheepskip/app/customrule/RuleQuickTestTest.kt` | 快捷测试引擎单测（6 项） |
 +| `app/src/test/java/com/sheepskip/app/customrule/SnapshotHitPickerTest.kt` | 命中排序单测（4 项） |
 +| `app/src/test/java/com/sheepskip/app/customrule/TargetSelectorOverrideTest.kt` | 目标元素定位规则手动覆盖编译/往返/校验（2 项） |
++| `app/src/test/java/com/sheepskip/app/customrule/OffsetClickTest.kt` | 偏移点击：偏移百分比换算、clickCenter 元素相对 position 编译/往返、缺元素/缺坐标/空定位规则校验（3 项） |
 +| `app/src/test/java/com/sheepskip/app/engine/SubscriptionConcurrentRefreshTest.kt` | 订阅 10 秒超时与并发刷新（2 项） |
 +| `app/src/test/java/com/sheepskip/app/priv/TopActivityProbeTest.kt` | TopActivityProbe 解析单测（2 项） |
 +| `app/src/test/java/com/sheepskip/app/ui/pages/CustomRulesAddEntryTest.kt` | 自定义名单根页/应用规则页添加按钮与创建页预填（2 项） |

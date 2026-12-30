@@ -45,7 +45,7 @@ internal object CustomRuleCompiler {
         val action = requireNotNull(spec.action.type) { "请选择最终操作" }
         val target = when (action) {
             ActionType.CLICK_NODE, ActionType.CLICK_CENTER, ActionType.LONG_CLICK_NODE,
-            ActionType.LONG_CLICK_CENTER, ActionType.LEGACY_CLICK -> {
+            ActionType.LONG_CLICK_CENTER, ActionType.OFFSET_CLICK, ActionType.LEGACY_CLICK -> {
                 requireNotNull(spec.action.targetElement) { "请设置点击目标元素" }
                 requireNotNull(CustomRuleSpecs.effectiveTargetSelector(spec.action)).also {
                     require(it.isNotBlank()) { "请填写目标元素定位规则" }
@@ -57,6 +57,7 @@ internal object CustomRuleCompiler {
         val nativeAction = when (action) {
             // 自定义位置点击 / 长按：根锚点 + position 比例坐标，触摸执行。
             ActionType.CLICK, ActionType.CLICK_CENTER -> "clickCenter"
+            ActionType.OFFSET_CLICK -> "clickCenter"
             ActionType.CLICK_NODE -> "clickNode"
             ActionType.LONG_CLICK, ActionType.LONG_CLICK_CENTER -> "longClickCenter"
             ActionType.LONG_CLICK_NODE -> "longClickNode"
@@ -80,7 +81,8 @@ internal object CustomRuleCompiler {
             put("remark", spec.remark)
             put("createdAt", createdAt)
             if (spec.toastOnMatch) put("toastOnMatch", true)
-            if (action == ActionType.CLICK || action == ActionType.CLICK_CENTER || action == ActionType.LEGACY_CLICK) {
+            if (action == ActionType.CLICK || action == ActionType.CLICK_CENTER ||
+                action == ActionType.OFFSET_CLICK || action == ActionType.LEGACY_CLICK) {
                 put("learnedTap", specJson.encodeToJsonElement(LearnedTap.serializer(),
                     LearnedTap(config.tapRoute, config.tapMillis)))
             }
@@ -102,6 +104,16 @@ internal object CustomRuleCompiler {
                 put("position", buildJsonObject {
                     put("left", "width * " + decimal(point.fx))
                     put("top", "height * " + decimal(point.fy))
+                })
+            }
+            if (action == ActionType.OFFSET_CLICK) {
+                // GKD position 的 width/height 是当前命中元素（matches 末位目标元素）的边界：
+                // left/top 是相对元素左/上边的距离，因此 clickX = left + width * (0.5 + offsetX%)。
+                val ox = requireNotNull(spec.action.offsetXPercent) { "请点选偏移坐标（先选元素再点选位置）" }
+                val oy = requireNotNull(spec.action.offsetYPercent) { "请点选偏移坐标（先选元素再点选位置）" }
+                put("position", buildJsonObject {
+                    put("left", "width * " + decimal(0.5f + ox / 100f))
+                    put("top", "height * " + decimal(0.5f + oy / 100f))
                 })
             }
             if (action == ActionType.SWIPE) {

@@ -121,6 +121,8 @@ enum class ActionType(val label: String) {
     LONG_CLICK_NODE("节点长按"),
     /** 中心点长按：触摸目标元素当前中心长按（500ms）。 */
     LONG_CLICK_CENTER("中心点长按"),
+    /** 偏移点击：先选目标元素，再在快照点选坐标；以元素中心为原点按元素宽高计算偏移百分比。 */
+    OFFSET_CLICK("偏移点击"),
     /** 滑动：在快照上拖动划线记录起点/终点与方向，触发时按屏幕比例执行。 */
     SWIPE("滑动"),
     /** 返回：系统返回键。 */
@@ -138,11 +140,45 @@ data class FinalAction(
     val targetElement: NodeIdentity? = null,
     /** 手动编辑后的目标元素定位规则（GKD 选择器）；null 表示使用 targetElement.selector。 */
     val targetSelectorOverride: String? = null,
+    /** 偏移点击：相对目标元素中心的 X 偏移百分比（元素宽度 = 100%）。 */
+    val offsetXPercent: Float? = null,
+    /** 偏移点击：相对目标元素中心的 Y 偏移百分比（元素高度 = 100%）。 */
+    val offsetYPercent: Float? = null,
     val point: NormPoint? = null,
     /** SWIPE 起点/终点（相对快照宽高的归一化比例 0..1）。 */
     val swipeStart: NormPoint? = null,
     val swipeEnd: NormPoint? = null,
 )
+
+/** 偏移点击的坐标换算：把快照上点选的坐标换算为相对目标元素中心的百分比偏移。 */
+object OffsetClickMath {
+    fun offsetPercent(
+        element: NodeIdentity,
+        snapshotWidth: Int,
+        snapshotHeight: Int,
+        point: NormPoint,
+    ): Pair<Float, Float>? {
+        if (snapshotWidth <= 0 || snapshotHeight <= 0) return null
+        val bounds = element.bounds
+        if (bounds.size != 4) return null
+        val left = bounds[0]
+        val top = bounds[1]
+        val right = bounds[2]
+        val bottom = bounds[3]
+        val width = right - left
+        val height = bottom - top
+        if (width <= 0 || height <= 0) return null
+        val centerX = (left + right) / 2f
+        val centerY = (top + bottom) / 2f
+        val pickedX = point.fx * snapshotWidth
+        val pickedY = point.fy * snapshotHeight
+        val offsetX = ((pickedX - centerX) / width * 100f)
+        val offsetY = ((pickedY - centerY) / height * 100f)
+        if (!offsetX.isFinite() || !offsetY.isFinite()) return null
+        fun round2(value: Float): Float = kotlin.math.round(value * 100f) / 100f
+        return round2(offsetX) to round2(offsetY)
+    }
+}
 
 @Serializable
 data class ActionConfig(
@@ -306,6 +342,17 @@ object CustomRuleSpecs {
                 if (target == null) issues += "请设置点击目标元素"
                 else if (effectiveTargetSelector(action).isNullOrBlank()) issues += "请填写目标元素定位规则"
             }
+            ActionType.OFFSET_CLICK -> {
+                if (action.targetElement == null) issues += "请设置偏移点击的目标元素"
+                else if (effectiveTargetSelector(action).isNullOrBlank()) issues += "请填写目标元素定位规则"
+                val ox = action.offsetXPercent
+                val oy = action.offsetYPercent
+                if (ox == null || oy == null || !ox.isFinite() || !oy.isFinite()) {
+                    issues += "请点选偏移坐标（先选元素再点选位置）"
+                } else if (kotlin.math.abs(ox) > 10_000f || kotlin.math.abs(oy) > 10_000f) {
+                    issues += "偏移百分比超出合理范围"
+                }
+            }
             ActionType.BACK -> Unit
         }
         val config = spec.config
@@ -317,7 +364,7 @@ object CustomRuleSpecs {
         checkLong(config.matchTimeMs, Int.MAX_VALUE.toLong(), "匹配时长")
         checkLong(config.matchDelayMs, Int.MAX_VALUE.toLong(), "匹配延迟")
         if (config.maxCount != null && config.maxCount < 0) issues += "最多次数不能为负数"
-        val tapActions = setOf(ActionType.CLICK, ActionType.CLICK_CENTER, ActionType.LEGACY_CLICK)
+        val tapActions = setOf(ActionType.CLICK, ActionType.CLICK_CENTER, ActionType.OFFSET_CLICK, ActionType.LEGACY_CLICK)
         if (action.type in tapActions && config.tapMillis !in 1..499) issues += "点击时长应为 1 至 499 毫秒"
         if (action.type == ActionType.SWIPE) {
             if (config.swipeDirection !in setOf("up", "down", "left", "right")) issues += "滑动方向无效"

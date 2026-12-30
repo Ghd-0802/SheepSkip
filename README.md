@@ -47,7 +47,7 @@
 | 提示气泡统一 | 自定义规则命中提示与主程序跳过提示统一使用 `SkipFeedbackOverlay` 无障碍小气泡（由 `SkipService.showCustomRuleToast` / `PureCompanionController.showSkipFeedback` 渲染），不再用系统大号 Toast |
 | 订阅更新 | 每个来源 10 秒硬超时并跳过；主/备/辅助源/镜像并发拉取；修改订阅源页显示上次更新成功/失败与时间 |
 | 快照学习体验 | 学习完成 Toast 并回到羊跳跳，最新快照呼吸高亮约 3 秒；快照瀑布流每页 6 张懒加载；悬浮条/定格遮罩/快照选点页显示当前 Activity；跨包 Dialog 类纳入页面身份 |
-| 编辑页性能与布局 | 编辑页关闭标题 Haze 毛玻璃逐帧重模糊（其它页面保持毛玻璃）；第③步「规则配置」按连续卡片分段渲染（`StepThreeCardSegment`：首段圆角+每张元素规则一段，视觉上仍是一张连续卡片），但每张元素规则是独立 `itemsIndexed` Lazy item 并用 `key(rule.id)` 复用，只组合/测量可见卡片，滑动不卡顿 |
+| 编辑页性能与布局 | 编辑页关闭标题 Haze 毛玻璃逐帧重模糊；第③步「规则配置」按连续卡片分段渲染（`StepThreeCardSegment`）且每张元素规则是独立 `itemsIndexed` Lazy item（`key(rule.id)`）；编辑页卡片改用 `EditorCard` 实色 + `drawWithCache` 缓存路径，元素卡去掉 `Modifier.clip` 裁剪层与半透明混合，降低每帧 UI 线程绘制/图层合成开销 |
 | 发布与留档 | 统一补丁与 `docs/reapply/*.ps1` 留档脚本（重生成/验证/应用/发布构建）；R8 发布版 5.96 MB；`docs/MODIFICATIONS.md`、`docs/CUSTOM_RULE_BUILDER.md`、`docs/POSTMORTEM_ACTIVITY_DIALOG.md` 完整记录 |
 
 ### 更新日志（Fork）
@@ -56,6 +56,7 @@
 - **2026-12-30 · v2.6.204-fork.2**：修正元素规则卡视觉层级——卡片与标题「③ 规则配置」同处第③步规则配置卡片内部（不再拆到步骤卡外部），保留关闭标题毛玻璃的性能优化与 `key(rule.id)` 复用；文档与回归测试同步。
 - **2026-12-30 · 偏移点击（本地构建）**：最终操作新增「偏移点击」：快照内分两步（先选目标元素，再点选偏移后的点击位置），按元素中心为原点、元素宽高为 100% 计算 X/Y 偏移百分比（如 `X +25.00% / Y -12.50%`），编译为 `clickCenter` + 元素相对 `position: width*(0.5+ox), height*(0.5+oy)`，运行时按命中元素当前边界计算最终点击坐标。
 - **2026-12-30 · 规则编辑页滚动优化（本地构建）**：第③步恢复/保持「同一张连续卡片」的视觉层级，同时把每张 `ElementRuleCard` 拆成独立 `itemsIndexed` Lazy 分段（`StepThreeCardSegment` 负责首段/中间段/末段圆角与描边拼接），解决 R49 单卡内部 Column 整体测量导致的上下滑动卡顿；关闭标题毛玻璃优化保留。
+- **2026-12-30 · 编辑页绘制层减负（本地构建）**：`RuleCreatorPage` 全部 `LSCard` 换为实色 `EditorCard`（`drawWithCache` 缓存 Path，无裁剪层、无半透明玻璃合成）；`StepThreeCardSegment` 改为 `drawWithCache` 缓存分段 Path，不再每帧 new Path/RoundRect；`ElementRuleCard` 去掉内层 `Modifier.clip`，内卡底色预先 `compositeOver(c.card)` 合成不透明色。
 - **2026-12-29 · R1–R47（内部迭代留档）**：按编号记录在 [docs/MODIFICATIONS.md](docs/MODIFICATIONS.md)，含每次构建产物、测试基线、事故复盘与重打补丁方法。
 
 ### 注意事项

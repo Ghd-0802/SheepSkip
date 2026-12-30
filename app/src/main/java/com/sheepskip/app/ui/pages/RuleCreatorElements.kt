@@ -35,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -80,8 +81,11 @@ internal fun ElementRuleCard(
     var editingName by remember(rule.id) { mutableStateOf(false) }
     var modeMenu by remember(rule.id) { mutableStateOf(false) }
     var compareMenu by remember(rule.id) { mutableStateOf(false) }
+    val cardBg = c.choicePillBg.copy(alpha = 0.55f).compositeOver(c.card)
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.choicePillBg.copy(alpha = 0.55f))
+        // 不用 Modifier.clip：圆角背景用 shape 直接绘制，避免为每张元素卡创建独立裁剪层。
+        // 预先与卡面底色合成为不透明色，滚动时不再做半透明混合。
+        Modifier.fillMaxWidth().background(cardBg, RoundedCornerShape(16.dp))
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {

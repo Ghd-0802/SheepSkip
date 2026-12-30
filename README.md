@@ -47,7 +47,7 @@
 | 提示气泡统一 | 自定义规则命中提示与主程序跳过提示统一使用 `SkipFeedbackOverlay` 无障碍小气泡（由 `SkipService.showCustomRuleToast` / `PureCompanionController.showSkipFeedback` 渲染），不再用系统大号 Toast |
 | 订阅更新 | 每个来源 10 秒硬超时并跳过；主/备/辅助源/镜像并发拉取；修改订阅源页显示上次更新成功/失败与时间 |
 | 快照学习体验 | 学习完成 Toast 并回到羊跳跳，最新快照呼吸高亮约 3 秒；快照瀑布流每页 6 张懒加载；悬浮条/定格遮罩/快照选点页显示当前 Activity；跨包 Dialog 类纳入页面身份 |
-| 编辑页性能与布局 | 编辑页改用固定 `verticalScroll(Column)`（滚动只改 placement，不逐帧重新组合/测量 Lazy item），第③步「规则配置」与元素规则保持在同一张 `LSCard` 内部；每张 `LSCard` / `ElementRuleCard` 保留 `Modifier.clip(shape)` GraphicsLayer 缓存；标题关闭 Haze 毛玻璃逐帧重模糊，子页面不挂未消费的 `contentHaze` 源 |
+| 编辑页性能与布局 | 编辑页改用固定 `verticalScroll(Column)`（滚动只改 placement，不逐帧重新组合/测量 Lazy item），第③步「规则配置」与元素规则保持在同一张 `LSCard` 内部；每张 `LSCard` / `ElementRuleCard` 保留 `Modifier.clip(shape)` GraphicsLayer 缓存；标题关闭 Haze 毛玻璃逐帧重模糊，子页面不挂未消费的 `contentHaze` 源（R55，真机确认快速滑动流畅） |
 | 发布与留档 | 统一补丁与 `docs/reapply/*.ps1` 留档脚本（重生成/验证/应用/发布构建）；R8 发布版 5.96 MB；`docs/MODIFICATIONS.md`、`docs/CUSTOM_RULE_BUILDER.md`、`docs/POSTMORTEM_ACTIVITY_DIALOG.md` 完整记录 |
 
 ### 更新日志（Fork）
@@ -59,6 +59,7 @@
 - **2026-12-30 · 编辑页层缓存修复（本地构建）**：R52 误删每卡 `clip`/RenderNode 层后反而失去滚动时的硬件层缓存；现恢复 R46 同类做法：第③步分段与其它步骤卡片都通过 `Modifier.clip(shape)` 生成独立 GraphicsLayer，每张元素规则仍是独立 Lazy item，滚动只移动/复用层缓存，不再重绘每个表单节点。
 - **2026-12-30 · 层缓存 + 减嵌套（本地构建）**：保留外层步骤卡/分段 `clip(shape)` 缓存层，同时移除元素卡内部的嵌套 clip 层、元素卡底色预合成不透明 `cardBg`；子页面不再挂未消费的 `contentHaze` hazeSource，继续降低快速滚动的每帧 UI 线程开销。
 - **2026-12-30 · 编辑器改用 verticalScroll（本地构建）**：定位到 LazyColumn 在快速滑动时逐帧重新测量/组合可见重型表单 item，165Hz 帧预算下稳定超帧；改为 `verticalScroll(Column)` 固定布局，滚动只做 placement 更新，不再触发 item 重测量/重组；元素规则仍位于第③步同一张卡片内，恢复元素卡 clip GraphicsLayer 缓存。
+- **2026-12-30 · v2.6.204-fork.3（滚动卡顿修复，真机确认）**：R55 将规则编辑页从 `LazyColumn` 改为 `verticalScroll(Column)` 固定布局并恢复每卡 `clip` GraphicsLayer 缓存，用户真机确认快速上下滑动流畅；根因、真机 framestats 证据、失败版本对比与防复发清单记录在 [编辑页滚动卡顿复盘](docs/POSTMORTEM_EDITOR_SCROLL_JANK.md)。
 - **2026-12-29 · R1–R47（内部迭代留档）**：按编号记录在 [docs/MODIFICATIONS.md](docs/MODIFICATIONS.md)，含每次构建产物、测试基线、事故复盘与重打补丁方法。
 
 ### 注意事项

@@ -1,8 +1,8 @@
 diff --git a/README.md b/README.md
-index 994fd50..14ee2f4 100644
+index 994fd50..f46130f 100644
 --- a/README.md
 +++ b/README.md
-@@ -26,6 +26,47 @@
+@@ -26,6 +26,48 @@
  > **羊跳跳不是 GKD 官方应用**，与 GKD 项目无隶属关系。规则执行层内联了
  > [GKD](https://github.com/gkd-kit/gkd) v1.13.2 的源码并按 GPL-3.0 开源，详见 [上游说明](docs/UPSTREAM.md)。
  
@@ -27,7 +27,7 @@ index 994fd50..14ee2f4 100644
 +| 提示气泡统一 | 自定义规则命中提示与主程序跳过提示统一使用 `SkipFeedbackOverlay` 无障碍小气泡（由 `SkipService.showCustomRuleToast` / `PureCompanionController.showSkipFeedback` 渲染），不再用系统大号 Toast |
 +| 订阅更新 | 每个来源 10 秒硬超时并跳过；主/备/辅助源/镜像并发拉取；修改订阅源页显示上次更新成功/失败与时间 |
 +| 快照学习体验 | 学习完成 Toast 并回到羊跳跳，最新快照呼吸高亮约 3 秒；快照瀑布流每页 6 张懒加载；悬浮条/定格遮罩/快照选点页显示当前 Activity；跨包 Dialog 类纳入页面身份 |
-+| 编辑页性能与布局 | 编辑页改用固定 `verticalScroll(Column)`（滚动只改 placement，不逐帧重新组合/测量 Lazy item），第③步「规则配置」与元素规则保持在同一张 `LSCard` 内部；每张 `LSCard` / `ElementRuleCard` 保留 `Modifier.clip(shape)` GraphicsLayer 缓存；标题关闭 Haze 毛玻璃逐帧重模糊，子页面不挂未消费的 `contentHaze` 源 |
++| 编辑页性能与布局 | 编辑页改用固定 `verticalScroll(Column)`（滚动只改 placement，不逐帧重新组合/测量 Lazy item），第③步「规则配置」与元素规则保持在同一张 `LSCard` 内部；每张 `LSCard` / `ElementRuleCard` 保留 `Modifier.clip(shape)` GraphicsLayer 缓存；标题关闭 Haze 毛玻璃逐帧重模糊，子页面不挂未消费的 `contentHaze` 源（R55，真机确认快速滑动流畅） |
 +| 发布与留档 | 统一补丁与 `docs/reapply/*.ps1` 留档脚本（重生成/验证/应用/发布构建）；R8 发布版 5.96 MB；`docs/MODIFICATIONS.md`、`docs/CUSTOM_RULE_BUILDER.md`、`docs/POSTMORTEM_ACTIVITY_DIALOG.md` 完整记录 |
 +
 +### 更新日志（Fork）
@@ -39,6 +39,7 @@ index 994fd50..14ee2f4 100644
 +- **2026-12-30 · 编辑页层缓存修复（本地构建）**：R52 误删每卡 `clip`/RenderNode 层后反而失去滚动时的硬件层缓存；现恢复 R46 同类做法：第③步分段与其它步骤卡片都通过 `Modifier.clip(shape)` 生成独立 GraphicsLayer，每张元素规则仍是独立 Lazy item，滚动只移动/复用层缓存，不再重绘每个表单节点。
 +- **2026-12-30 · 层缓存 + 减嵌套（本地构建）**：保留外层步骤卡/分段 `clip(shape)` 缓存层，同时移除元素卡内部的嵌套 clip 层、元素卡底色预合成不透明 `cardBg`；子页面不再挂未消费的 `contentHaze` hazeSource，继续降低快速滚动的每帧 UI 线程开销。
 +- **2026-12-30 · 编辑器改用 verticalScroll（本地构建）**：定位到 LazyColumn 在快速滑动时逐帧重新测量/组合可见重型表单 item，165Hz 帧预算下稳定超帧；改为 `verticalScroll(Column)` 固定布局，滚动只做 placement 更新，不再触发 item 重测量/重组；元素规则仍位于第③步同一张卡片内，恢复元素卡 clip GraphicsLayer 缓存。
++- **2026-12-30 · v2.6.204-fork.3（滚动卡顿修复，真机确认）**：R55 将规则编辑页从 `LazyColumn` 改为 `verticalScroll(Column)` 固定布局并恢复每卡 `clip` GraphicsLayer 缓存，用户真机确认快速上下滑动流畅；根因、真机 framestats 证据、失败版本对比与防复发清单记录在 [编辑页滚动卡顿复盘](docs/POSTMORTEM_EDITOR_SCROLL_JANK.md)。
 +- **2026-12-29 · R1–R47（内部迭代留档）**：按编号记录在 [docs/MODIFICATIONS.md](docs/MODIFICATIONS.md)，含每次构建产物、测试基线、事故复盘与重打补丁方法。
 +
 +### 注意事项
@@ -7805,10 +7806,10 @@ index 0000000..019ad28
 +- 已知边界：像素类条件（范围/宽高）按快照像素编译，跨设备可能失配；草稿不进备份导出，重装/清数据会丢失；大模型自动化/性能指标以当前真机为准，未做低端机基准。
 diff --git a/docs/MODIFICATIONS.md b/docs/MODIFICATIONS.md
 new file mode 100644
-index 0000000..4511747
+index 0000000..334095b
 --- /dev/null
 +++ b/docs/MODIFICATIONS.md
-@@ -0,0 +1,1043 @@
+@@ -0,0 +1,1049 @@
 +# SheepSkip 定制修改总说明（复现 / 随官方更新重打）
 +
 +> 适用基线：官方仓库 `https://github.com/Daoqingjun/SheepSkip`，版本 2.6.204，提交 `6cc0f13`（`main`）。
@@ -7816,7 +7817,7 @@ index 0000000..4511747
 +> 完整的统一补丁见 `docs/reapply/custom-modifications.patch`（相对上述基线提交生成）。
 +> **最终状态（2026-12-29 19:25 构建归档）**
 +> - 本地分支 `local/custom-modifications`（不 push），最新改动 R1–R47，按 R 编号分 commit 留档；回退用 `git reset --hard <sha>`。
-+> - Debug APK：41.92 MB，2026-12-30 11:27:19（含 R50 偏移点击 + R55 verticalScroll 编辑器；本地未推送，已安装到 360ebfc6 / M098FE 11:27:51）；Release（R49/fork.2）：`app-release-unsigned.apk` 5.96 MB，本机 debug key 签名 `app-release-local-signed.apk` 5.98 MB（2026-12-30 09:17:44，证书 SHA-256 `92e6231a…fca17c`），Fork Release `v2.6.204-fork.2` 资产；设备 M098FE（Android 17 / SDK 37）。
++> - Debug APK：41.92 MB，2026-12-30 11:27:19（R55 verticalScroll 编辑器，已安装 360ebfc6 / M098FE 11:27:51，用户真机确认快速滑动流畅）；Release（R55/fork.3）：`app-release-unsigned.apk` 5.96 MB，本机 debug key 签名 `app-release-local-signed.apk` 5.98 MB（2026-12-30 12:18:35，证书 SHA-256 `92e6231a…fca17c`），Fork Release `v2.6.204-fork.3` 资产；设备 M098FE（Android 17 / SDK 37）。
 +> - 单测：1532 项，仅既有 JDK 25 环境用例 `UpdateNetworkTest.manifestReadsRedirectedBodyAndRejectsHttpErrorsAndOversizedPayloads` 失败，5 跳过。
 +> - 统一补丁与留档脚本：`docs/reapply/custom-modifications.patch`、`apply-custom-modifications.ps1`、`regenerate-patch.ps1`、`verify-patch.ps1`、`build-release.ps1`；本次已重新生成并验证。
 +
@@ -7880,7 +7881,8 @@ index 0000000..4511747
 +| R52 | 编辑页滑动仍卡顿：削减每帧绘制/图层合成开销 | 诊断：仅把元素拆成 Lazy item 仍未解决，说明瓶颈在可视内容每帧 UI 线程绘制记录/图层合成而非仅测量。修复：① `RuleCreatorPage` 不再使用 `LSCard`（其 `clip` 圆角会为每张卡创建裁剪层 + 半透明 `glassFill` 合成），新增编辑页专用 `EditorCard`：实色 `c.card` + `drawWithCache` 缓存 Path 后 `onDrawBehind` 绘制圆角底与 `glassBorder` 描边，无 RenderEffect/裁剪层；② `StepThreeCardSegment` 改为 `drawWithCache` 缓存分段 Path（不再每帧 new Path/RoundRect），卡面改实色；③ `ElementRuleCard` 去掉内层 `Modifier.clip`，底色 `choicePillBg.copy(alpha=.55).compositeOver(c.card)` 预合成为不透明 `cardBg`；空态块、高级参数行同步去掉多余 clip；新增测试断言（`RuleCreatorScrollPerformanceTest` 3/3）。Debug 41.93 MB（10:00:38）；全量 1532 项仅既有 JDK 25 失败。仅本地提交，未推送 GitHub |
 +| R53 | 编辑页卡顿根因确认：恢复每卡/每段的硬件 GraphicsLayer 缓存（撤回 R52 去层改动） | 真机对比：R46 流畅版本的元素规则是独立 `LSCard`，每个卡片带 `Modifier.clip(RoundedCornerShape)` → 独立 GraphicsLayer/RenderNode 缓存；滚动时只移动/复用已录制层，UI 线程无需重放内容。R49 合成单卡后丢失分段层与懒加载 → 卡；R51 恢复分段懒加载+clip 层；R52 误删 `clip` 改为无层 `EditorCard/drawWithCache`，导致可视表单每帧重新录制到根节点 → 仍卡。修复：`RuleCreatorPage.kt`/`RuleCreatorElements.kt` 回到 R51 实现（a7a6c58）：LSCard（带 clip 层）+ StepThreeCardSegment（`.clip(shape)` 独立层）+ `itemsIndexed` 懒加载；测试改为断言每卡/分段保留 `clip(shape)`。Debug 41.93 MB（10:54:50），已安装 10:55:25；1532 项仅既有 JDK 25 失败。仅本地提交，未推送 GitHub |
 +| R54 | 快速滑动仍掉帧：保留外层层缓存的同时去掉内层嵌套 clip 与子页 Haze 源 | 依据 R53 安装后的真机 `framestats`：稳态帧 UI 阶段约 3.9ms、整帧 8–10ms（设备 165Hz/6.06ms 帧间隔），每次快速滑动的帧都略超预算并偶发 20–80ms 尖峰；瓶颈为根层 UI 录制/合成及子页面未消费的 contentHaze 采集。修复：① 保留 `LSCard` / `StepThreeCardSegment` 的外层 `.clip(shape)` GraphicsLayer，去除 `ElementRuleCard` 内层 `.clip(RoundedCornerShape(16.dp))` 与点击行 clip，内卡底色用 `choicePillBg.copy(.55).compositeOver(c.card)` 预合成不透明色；② 第③步空态块/高级参数行同步去内层 clip；③ `MainActivity` 仅在 `mainPage` 时给内容挂 `compatHazeSource(contentHaze)`，子页面（规则编辑页）不再挂载无消费者的 hazeSource 节点；测试更新断言外层层缓存保留且内层无嵌套 clip。Debug 41.93 MB（11:19:07），已安装 11:19:42；1532 项仅既有 JDK 25 失败。仅本地提交，未推送 GitHub |
-+| R55 | 快速滑动仍掉帧：编辑器改用 verticalScroll 固定布局，根治 LazyColumn 逐帧重测量/重组 | 根因：编辑页只有 4 个重型表单区块，却用 LazyColumn；快速滑动时可见 Lazy item 仍被重新测量/组合，165Hz（6.06ms 帧间隔）下每帧都超预算并产生 20–80ms 尖峰。修复：① `RuleCreatorPage` 改用 `Column(Modifier.weight(1f).verticalScroll(scroll))` + `Arrangement.spacedBy(LsSpace.card)` + 原 contentPadding，滚动只改变 ScrollState 的 placement，不触发 item 重新测量/组合；② 第③步「规则配置」与全部 `ElementRuleCard` 放回同一张 `LSCard` 内部（`forEachIndexed` + `key(rule.id)`），层级要求不变；③ 恢复 `ElementRuleCard` 内层 `clip(RoundedCornerShape(16.dp))` 及点击行 clip 的 GraphicsLayer 缓存（R53 实测 legacy jank 15%，优于 R54 去内层 clip 后的 63%）；④ 删除不再使用的 `StepThreeCardSegment` 与 LazyColumn/itemsIndexed；测试更新为断言 verticalScroll 固定布局 + 第③步单卡内元素 + clip 层。Debug 41.92 MB（11:27:19），已安装 11:27:51；1532 项仅既有 JDK 25 失败。仅本地提交，未推送 GitHub |
++| R55 | 快速滑动仍掉帧：编辑器改用 verticalScroll 固定布局，根治 LazyColumn 逐帧重测量/重组 | 根因：编辑页只有 4 个重型表单区块，却用 LazyColumn；快速滑动时可见 Lazy item 仍被重新测量/组合，165Hz（6.06ms 帧间隔）下每帧都超预算并产生 20–80ms 尖峰。修复：① `RuleCreatorPage` 改用 `Column(Modifier.weight(1f).verticalScroll(scroll))` + `Arrangement.spacedBy(LsSpace.card)` + 原 contentPadding，滚动只改变 ScrollState 的 placement，不触发 item 重新测量/组合；② 第③步「规则配置」与全部 `ElementRuleCard` 放回同一张 `LSCard` 内部（`forEachIndexed` + `key(rule.id)`），层级要求不变；③ 恢复 `ElementRuleCard` 内层 `clip(RoundedCornerShape(16.dp))` 及点击行 clip 的 GraphicsLayer 缓存（R53 实测 legacy jank 15%，优于 R54 去内层 clip 后的 63%）；④ 删除不再使用的 `StepThreeCardSegment` 与 LazyColumn/itemsIndexed；测试更新为断言 verticalScroll 固定布局 + 第③步单卡内元素 + clip 层。Debug 41.92 MB（11:27:19），已安装 11:27:51；1532 项仅既有 JDK 25 失败。仅本地提交，未推送 GitHub | 用户真机确认 11:27 版本快速上下滑动流畅
++| R56 | 记录编辑页滚动卡顿的完整解决过程 | 新增 `docs/POSTMORTEM_EDITOR_SCROLL_JANK.md`：现象、真机 gfxinfo/framestats 数据、R49–R54 各失败版本对照、LazyColumn→verticalScroll 根因与 R55 方案、用户真机确认、6 条防复发清单；README 差异表/更新日志与本文档同步，Fork 发布 `v2.6.204-fork.3` |
 +
 +**未改动**：`UpdateChecker` 对下载更新包的签名校验（提示「安装包签名不符」，与 R7 不是同一处）；手动「打开快照」入口；快照学习/录制主流程；旧自定义规则字段编辑逻辑（仅对 v2 构建规则加了互斥保护）。
 +
@@ -8213,7 +8215,11 @@ index 0000000..4511747
 +  ```
 +  `scroll` 由 `rememberLazyListState()` 改为 `rememberScrollState()`，`SubpageHeader`/`CollapsingTitle` 已支持 ScrollState（`progress` 走 `ScrollState` 分支）。`verticalScroll` 滚动时只改变滚动偏移/子项 placement，不重新测量/组合整棵表单树；编辑器元素通常只有 1–3 条，内容项固定数量很少，这正是 Compose 对小型静态表单推荐的模式。
 +- **层级与缓存**：第③步「规则配置」标题、添加按钮、空态/AND 提示与全部 `ElementRuleCard` 同处同一张 `LSCard` 内部，层级要求不变；每张 `LSCard` 与 `ElementRuleCard` 保留 `Modifier.clip(shape)` GraphicsLayer 缓存（R53 的真机 legacy jank 15% 明显优于 R54 去内层 clip 后的 63%，因此恢复内层 clip）；删除不再使用的 `StepThreeCardSegment`、LazyColumn/itemsIndexed 路径。子页面不挂 `contentHaze`（R54）与 `glassBlur=false` 保留。
-+- **验证**：`RuleCreatorScrollPerformanceTest` 3/3（断言 `rememberScrollState`/`verticalScroll`、无 `LazyColumn(`/`itemsIndexed`/`StepThreeCardSegment`、ElementRuleCard 位于第③步 LSCard 内、clip 层与 `glassBlur=false`）；全量 1532 项，仅既有 JDK 25 `UpdateNetworkTest` 失败，5 跳过；Debug APK 41.92 MB（2026-12-30 11:27:19），已 adb 安装 M098FE（11:27:51）。按要求仅本地提交，未推送 GitHub。
++- **验证**：`RuleCreatorScrollPerformanceTest` 3/3（断言 `rememberScrollState`/`verticalScroll`、无 `LazyColumn(`/`itemsIndexed`/`StepThreeCardSegment`、ElementRuleCard 位于第③步 LSCard 内、clip 层与 `glassBlur=false`）；全量 1532 项，仅既有 JDK 25 `UpdateNetworkTest` 失败，5 跳过；Debug APK 41.92 MB（2026-12-30 11:27:19），已 adb 安装 M098FE（11:27:51）。**用户真机确认该版本快速上下滑动流畅**；完整过程记录于 [POSTMORTEM_EDITOR_SCROLL_JANK.md](POSTMORTEM_EDITOR_SCROLL_JANK.md)。
++### 2.37 滚动卡顿解决过程留档（R56）
++
++- 新增 [docs/POSTMORTEM_EDITOR_SCROLL_JANK.md](POSTMORTEM_EDITOR_SCROLL_JANK.md)，记录完整链条：M098FE/165Hz 真机环境、多轮 `gfxinfo framestats` 数据、R49 单卡 / R51 分段 / R52 去层 / R53 层缓存 / R54 去内层 clip 的失败原因对照、LazyColumn 逐帧测量/组合 vs verticalScroll placement-only 的根因分析、R55 具体改法、用户真机确认与 6 条防复发清单。
++- Fork 发布 `v2.6.204-fork.3`（R55 修复 + R56 留档；APK 本地 debug key 签名 5.98 MB，2026-12-30 12:18:35），README 更新日志增加该版本与复盘文档链接。
 +### 2.2 默认名称与草稿（R2）
 +
 +- 新建规则页自动填名称「自定义规则N」：N 取最小未占用正整数，跨本机规则 `note` 与草稿名称去重（`CustomRuleSpecs.defaultRuleName` / `Store.nextCustomRuleName`）。
@@ -8645,7 +8651,7 @@ index 0000000..4511747
 +
 +## 4. 涉及文件清单
 +
-+> 以下清单与 `docs/reapply/custom-modifications.patch`（相对基线 `6cc0f13`）一一对应：新增 35 个文件（含源码、测试、文档与留档脚本）、修改 21 个文件；共 56 个文件（补丁文件自身不计入 diff）。
++> 以下清单与 `docs/reapply/custom-modifications.patch`（相对基线 `6cc0f13`）一一对应：新增 36 个文件（含源码、测试、文档与留档脚本）、修改 21 个文件；共 57 个文件（补丁文件自身不计入 diff）。
 +
 +### 4.1 新增文件
 +
@@ -8681,6 +8687,7 @@ index 0000000..4511747
 +| `app/src/test/java/com/sheepskip/app/ui/pages/SnapshotPagerTest.kt` | 快照分页单测（1 项） |
 +| `docs/CUSTOM_RULE_BUILDER.md` | 规则创建器 v2 最新使用与实现说明（四步分组、加号差异应用、目标定位规则、存储编译、测试边界） |
 +| `docs/POSTMORTEM_ACTIVITY_DIALOG.md` | 悬浮层/Dialog 识别事故复盘（真机证据、AOSP 依据、术语更正、防复发清单） |
++| `docs/POSTMORTEM_EDITOR_SCROLL_JANK.md` | 编辑页滚动卡顿事故复盘：真机 framestats 证据、失败版本对照、LazyColumn→verticalScroll 根因与 R55 方案、防复发清单 |
 +| `docs/reapply/custom-modifications.patch` | 相对基线 `6cc0f13` 的统一补丁（本文件不计入补丁自身 diff） |
 +| `docs/reapply/apply-custom-modifications.ps1` | 应用补丁脚本（默认 dry-run 校验，加 `-Apply` 写入） |
 +| `docs/reapply/regenerate-patch.ps1` | 重新生成统一补丁脚本（自动排除补丁自身，可 `-Verify`） |
@@ -8976,6 +8983,93 @@ index 0000000..fc13cfd
 +- 16:54 R33 成功 → 17:00 R34 起在主引擎同步、dumpsys 解析、Shizuku 通道上反复试错至 17:50（R41），约 1 小时无效改动。
 +- 17:51 接入 `adb` 真机取证，17:54 一眼看到事件 className 与提前 return 问题，17:57 安装 R42 即成功。
 +- 教训：有真机可用时，第一步永远是打开 logcat/dumpsys 取证，而不是在代码里猜 ROM 行为。
+diff --git a/docs/POSTMORTEM_EDITOR_SCROLL_JANK.md b/docs/POSTMORTEM_EDITOR_SCROLL_JANK.md
+new file mode 100644
+index 0000000..75927e5
+--- /dev/null
++++ b/docs/POSTMORTEM_EDITOR_SCROLL_JANK.md
+@@ -0,0 +1,81 @@
++# 事故复盘：自定义规则编辑页快速滑动掉帧（R45–R54，2026-12-30）
++
++## 结论（一句话）
++
++规则编辑页只有 4 个固定数量的重型表单区块，却一直使用 `LazyColumn`；快速滑动时 `LazyColumn` 会按可见 item 范围反复重新测量、组合/回收重型表单节点，在 165Hz（帧间隔 6.06ms）设备上每帧 UI 工作 3–11ms，稳定超过帧预算并伴随 20–80ms 尖峰。R55 改为 `verticalScroll(Column)` 固定布局：滚动只改变 ScrollState 的 placement，不重新测量、不重新组合整棵表单树；同时恢复每张卡片的 `Modifier.clip(shape)` GraphicsLayer 缓存。用户真机确认 R55 快速上下滑动流畅。
++
++## 环境
++
++- 设备：M098FE，Xiaomi HyperOS，Android 17（SDK 37），屏幕 1200×2608，支持 60/90/120/144/165/185Hz；触摸/前台时实际使用 165Hz 模式，帧间隔约 6.06ms，presentation deadline 约 11.5ms。
++- 应用：`com.sheepskip.app`，Debug 构建；复现页面为「创建/编辑自定义规则」表单页。
++
++## 真机证据（读取 gfxinfo，未由我们操作屏幕）
++
++多次会话的 `dumpsys gfxinfo com.sheepskip.app` 显示：
++
++- 典型会话：Total frames 1364–2640，Janky frames（legacy）在 15%–63% 之间，90th percentile 22–23ms，99th 150–200ms。
++- `GPU HISTOGRAM` 多数帧 1–3ms，说明 GPU 填充不是瓶颈。
++- 快速滑动段 `framestats` 的稳态帧：UI 阶段（AnimationStart→SyncQueued）约 3–4ms，整帧（FrameCompleted−Vsync）8–10ms；而 165Hz 帧间隔仅 6.06ms，因此**每一帧都略超预算**，表现为每次快速滑动都掉帧。
++- 偶发尖峰：preTrav（AnimationStart→PerformTraversalsStart）20–83ms、preSync（DrawStart→SyncQueued）43–217ms，对应重型 Lazy item 进入视口时的组合/测量，以及整树绘制/图层录制尖峰。
++- 历史对照：保留内层 `clip` 层的 R53 会话 legacy jank 约 15%；R54 去掉内层 clip 后同会话升到 63%，说明内层 GraphicsLayer 缓存是有效优化，不能盲目删层。
++
++## 为什么之前多次修不好
++
++| 版本 | 改法 | 结果 |
++|---|---|---|
++| R49 | 为把元素规则放回「③ 规则配置」卡片内部，改回单个 `LazyColumn` item + `LSCard { Column(全部 ElementRuleCard) }` | 层级正确但卡顿复发 |
++| R51 | 分段 Lazy item + `StepThreeCardSegment` clip 层 | 仍在 LazyColumn 上，快速滑动掉帧 |
++| R52 | 去掉 clip 层，改 `EditorCard + drawWithCache` | 更差：真机 legacy jank 约 62% |
++| R53 | 恢复每卡/每段 clip GraphicsLayer | 改善但仍在 LazyColumn 上，快速滑动每次仍掉帧 |
++| R54 | 保留外层层缓存、去内层 clip、去子页 Haze 源 | 数据反而更差（legacy jank 63%），说明去内层 clip 是反向优化 |
++| **R55** | **去掉 LazyColumn，改 `verticalScroll(Column)` 固定布局 + 恢复内层 clip 层** | **用户真机确认流畅** |
++
++所有失败版本的共同点：**都用 `LazyColumn`**。层级、clip、Haze 都只是表象；真正的每帧成本来自 LazyLayout 对可见重型 item 的反复测量/组合，而不是“卡片在层级内还是层级外”。
++
++## 根因说明
++
++- Compose 的 `LazyColumn` 为支持大量/动态数量内容，会在滚动时按可见范围执行布局测量、item 组合/回收。编辑页虽然只有 4 个区块，但每个区块都是重型表单（多个 `OutlinedTextField`、选择芯片、圆角卡片、文本标签），可见节点数量大。
++- 在 165Hz 设备上单帧预算约 6ms，而 LazyColumn 每帧的测量+组合+绘制录制稳定需要 3–11ms，必然掉帧；快速滑动时新 item 进入视口还会产生 20–80ms 尖峰。
++- 对于固定数量、小型但单节点较重的表单，Compose 的推荐结构是 `Column + verticalScroll`：内容在进入页面时组合一次，滚动只改变 `ScrollState` 的滚动偏移/子项 placement，不重新测量或组合整棵树。
++
++## R55 解决方案
++
++```kotlin
++val scroll = rememberScrollState()
++Column(
++    Modifier
++        .weight(1f)
++        .verticalScroll(scroll)
++        .padding(start = LsSpace.page, end = LsSpace.page, top = top + LsSpace.card, bottom = LsSpace.card),
++    verticalArrangement = Arrangement.spacedBy(LsSpace.card),
++) {
++    LSCard { DescriptionSection(...) }
++    LSCard { MatchWindowSection(...) }
++    LSCard {
++        // ③ 规则配置：标题 + 添加按钮 + AND/空态 + ElementRuleCard forEachIndexed + key(rule.id)
++    }
++    LSCard { FinalActionSection(...) }
++}
++```
++
++- `scroll` 从 `rememberLazyListState()` 改为 `rememberScrollState()`；`SubpageHeader`/`CollapsingTitle` 本身支持 `ScrollableState`，其 `progress` 已处理 `ScrollState` 分支。
++- 第③步「规则配置」与元素规则卡片仍在同一张 `LSCard` 内部，层级要求不变。
++- 恢复 `ElementRuleCard` 内层 `clip(RoundedCornerShape(16.dp))` 及点击行 clip 的 GraphicsLayer 缓存；真机数据证明它优于无层方案。
++- 保留 `glassBlur = false`（标题不逐帧 Haze 模糊）与子页不挂 `contentHaze`。
++- 删除不再使用的 `StepThreeCardSegment`、`LazyColumn`、`itemsIndexed` 路径。
++
++## 验证
++
++- 用户真机确认：R55 安装后（APK 2026-12-30 11:27:19，设备 `lastUpdateTime=11:27:51`）快速上下滑动流畅。
++- 回归护栏：`RuleCreatorScrollPerformanceTest` 3/3，断言 `rememberScrollState`/`verticalScroll`、无 `LazyColumn(`/`itemsIndexed`/`StepThreeCardSegment`、ElementRuleCard 位于第③步 LSCard 内、clip 层与 `glassBlur=false` 保留。
++- 全量单测 1532 项，仅既有 JDK 25 环境用例 `UpdateNetworkTest.manifestReadsRedirectedBodyAndRejectsHttpErrorsAndOversizedPayloads` 失败，5 跳过。
++- 本地提交：`c584594`（R55）。
++
++## 防复发清单
++
++1. **小型静态表单优先 `Column + verticalScroll`**，不要为了“层级”或“性能”使用 `LazyColumn`；只有内容数量大/动态时才用 Lazy 布局。
++2. **先拿真机数据再改**：`adb shell dumpsys gfxinfo <pkg> framestats` 读 UI/绘制/呈现各阶段，区分测量、组合、绘制、GPU 瓶颈；不要凭感觉反复调整层级或 clip。
++3. **不要盲目删除 clip GraphicsLayer**：真机对照显示 R53（保留内层 clip）legacy jank 15%，R54（去内层 clip）升到 63%。`Modifier.clip(shape)` 会生成独立 RenderNode 层，滚动时复用已录制层，是复杂表单卡片的有效缓存。
++4. **每帧预算要以设备实际刷新率为准**：本机触摸时 165Hz、帧间隔 6.06ms；UI 阶段 3–11ms 就会掉帧，GPU 1–3ms 并不能掩盖 UI 超预算。
++5. **不要用“层级调整”掩盖结构问题**：本次 R49–R54 反复调整卡片层级/图层都失败，真正改的是滚动容器类型（R55）。
++6. **保留回归测试**：`RuleCreatorScrollPerformanceTest` 会拦住把编辑器改回 LazyColumn 或删除层缓存的回归。
 diff --git a/docs/reapply/apply-custom-modifications.ps1 b/docs/reapply/apply-custom-modifications.ps1
 new file mode 100644
 index 0000000..9407776

@@ -26,6 +26,41 @@
 > **羊跳跳不是 GKD 官方应用**，与 GKD 项目无隶属关系。规则执行层内联了
 > [GKD](https://github.com/gkd-kit/gkd) v1.13.2 的源码并按 GPL-3.0 开源，详见 [上游说明](docs/UPSTREAM.md)。
 
+## 分支来源与差异优化（Fork 说明）
+
+本仓库 <https://github.com/Ghd-0802/SheepSkip> 是个人二次开发 Fork，来源于原作者
+[Daoqingjun/SheepSkip](https://github.com/Daoqingjun/SheepSkip) 的 `main` 分支（上游基线提交 `6cc0f13`，
+版本 `2.6.204`）。本 Fork 与原作者及 GKD 官方均无隶属关系，上游原始版权归原作者所有，遵循 GPL-3.0-only。
+当前差异集中分支：`feature/custom-rule-builder`（由本地 `local/custom-modifications` 同步）。
+
+### 相比上游的主要优化（2026-12-30 整理）
+
+| 类别 | 优化内容 |
+|---|---|
+| 自定义规则创建器 v2 | 规则页新增规则创建入口：名称/备注/分类/次数重置、匹配窗口快照、元素规则、最终操作的完整创建与编辑流程；支持多元素 AND、存在/不存在/坐标范围/高度/宽度/模糊文本 6 种匹配方式、草稿可保存且内容不完整不能启动、保存后停留当前页继续编辑、规则快捷测试（多选快照只读校验元素命中，不执行动作） |
+| 新建规则动作 | 8 种动作对齐：点击坐标、长按坐标、节点点击/长按、**元素中心点点击 / 中心点长按**（触摸命中元素当前中心）、滑动（快照拖线两点 + 方向/时长）、返回；旧版元素点击兼容 |
+| 自定义名单增强 | 支持 GKD 兼容配置文件按应用勾选导入/导出；根页（APP 列表）与进入某个应用后的规则页内均新增「添加自定义规则」按钮，应用内创建自动预填该应用；保留草稿显示/删除/返回恢复应用页 |
+| 元素规则快照更新与差异对比 | 每条元素规则右上角（删除按钮左侧）新增 `+` 按钮：打开快照瀑布流选新快照 → 自动按语义身份匹配（多候选/找不到时进入快照点选）→ 对比新旧 GKD 选择器，逐项提示如 `height=88 与 height=33 不一致，可能是变化值`、`top=1229 与 top=1455 不一致，可能是变化值` → 展示去除变化值后的建议选择器（如 `[vid="c6c"][visibleToUser=true][width=285][depth=16][index=1][left=831]`）→ 取消或确定应用 |
+| 定位规则可编辑 | 元素匹配条件文本框可手动编辑并「恢复自动」；元素类最终动作（中心点点击/长按等）新增「目标元素定位规则」文本框与恢复自动，留空阻止保存 |
+| 创建页步骤分组 | 重新划分为 ① 规则描述、② 匹配窗口与命中提示、③ 规则配置、④ 最终操作；匹配窗口、Activity、命中提示从描述组独立 |
+| 悬浮层/底部 Dialog 页面识别修复 | 通过无障碍事件 `TYPE_WINDOW_STATE_CHANGED` 的 `className` 识别真实 Dialog 子类（如 `...DesignLabMorePanelBottomSheetDialog`），无需 Shizuku/ADB/root；修复 `READY_FOR_DEVICE` 提前 return 导致缓存永不更新的根因；移除每 500ms 的 dumpsys 特权轮询与由它造成的卡慢。详见 [事故复盘](docs/POSTMORTEM_ACTIVITY_DIALOG.md) |
+| 提示气泡统一 | 自定义规则命中提示与主程序跳过提示统一使用 `SkipFeedbackOverlay` 无障碍小气泡（由 `SkipService.showCustomRuleToast` / `PureCompanionController.showSkipFeedback` 渲染），不再用系统大号 Toast |
+| 订阅更新 | 每个来源 10 秒硬超时并跳过；主/备/辅助源/镜像并发拉取；修改订阅源页显示上次更新成功/失败与时间 |
+| 快照学习体验 | 学习完成 Toast 并回到羊跳跳，最新快照呼吸高亮约 3 秒；快照瀑布流每页 6 张懒加载；悬浮条/定格遮罩/快照选点页显示当前 Activity；跨包 Dialog 类纳入页面身份 |
+| 编辑页性能 | 元素规则卡改为独立 `itemsIndexed` 懒加载条目；编辑页关闭标题 Haze 毛玻璃逐帧重模糊（其它页面保持毛玻璃） |
+| 发布与留档 | 统一补丁与 `docs/reapply/*.ps1` 留档脚本（重生成/验证/应用/发布构建）；R8 发布版 5.96 MB；`docs/MODIFICATIONS.md`、`docs/CUSTOM_RULE_BUILDER.md`、`docs/POSTMORTEM_ACTIVITY_DIALOG.md` 完整记录 |
+
+### 更新日志（Fork）
+
+- **2026-12-30 · v2.6.204-fork.1（首个 Fork Release）**：同步上游 `2.6.204`（`6cc0f13`）并合入上述全部差异优化；全量单测 1528 项（仅既有 JDK 25 环境用例 `UpdateNetworkTest` 失败，5 跳过）；真机 M098FE（Xiaomi HyperOS / Android 17）验证悬浮层 Dialog 页面识别（关闭特权）与自定义规则提示小气泡；提供 Debug/本地签名 Release APK 与统一补丁。
+- **2026-12-29 · R1–R47（内部迭代留档）**：按编号记录在 [docs/MODIFICATIONS.md](docs/MODIFICATIONS.md)，含每次构建产物、测试基线、事故复盘与重打补丁方法。
+
+### 注意事项
+
+- 本 Fork 为自用改版：本地 R7 移除了上游的官方签名校验拦截，自签名包也可运行；Release 产物由本机 debug keystore 对齐签名（证书 SHA-256 `92e6231a6b66c2b486449db906a53d4c0ba17f4ee5550a37b6130b0de3fca17c`），仅适合自用/测试，**不可作为作者官方发布包**；如需正式分发请以原作者仓库及正式 keystore 重新签名。
+- 规则创建器像素类条件（范围/宽高）按快照像素生成，跨分辨率设备可能失配；草稿不进入备份导出；无正式发布 keystore 时 Gradle 产物为 `app-release-unsigned.apk`。
+- 构建/测试/重打补丁方法与差异详情见 [docs/MODIFICATIONS.md](docs/MODIFICATIONS.md) 与 [docs/CUSTOM_RULE_BUILDER.md](docs/CUSTOM_RULE_BUILDER.md)。
+
 ## 能处理什么
 
 - **开屏广告**：应用启动时的全屏广告与品牌启动页

@@ -62,6 +62,7 @@
 | R45 | 元素规则卡加号换新快照并差异对比应用、目标元素定位规则可编辑、创建器步骤重新分组 | ① `ElementRuleCard` 删除按钮左侧新增加号按钮：打开 `SnapshotPickerDialog`（按规则应用过滤）→ 按去掉几何约束的语义身份在新快照里自动找同一元素，唯一命中直接生成新规则，多个/缺失则进入 `SnapshotPickViewer` 点选 → `ElementRuleSelectorDiff` 比对新旧选择器，弹窗展示当前规则/新快照规则/不一致项（如 `height=88 与 height=33 不一致，可能是变化值`、`top=1229 与 top=1455 不一致，可能是变化值`）/去除变化值后的建议规则，取消或确定应用；② `FinalAction` 新增 `targetSelectorOverride`，元素目标动作显示「目标元素定位规则（GKD 选择器，可编辑）」文本框与恢复自动，编译/校验使用 `CustomRuleSpecs.effectiveTargetSelector`；③ 创建页步骤重组为 ① 规则描述、② 匹配窗口与命中提示（匹配窗口、Activity、命中 Toast、范围确认）、③ 规则配置、④ 最终操作。新增 `ElementRuleSelectorDiffTest` 4 项、`TargetSelectorOverrideTest` 2 项 |
 | R46 | 修复编辑自定义规则界面上下滑动卡顿 | ① 元素规则卡从单个 `item { LSCard { Column(...所有 ElementRuleCard...) } }` 拆成独立 `itemsIndexed(spec.elements, key = { _, item -> item.id })` 懒加载条目，回调按 `id` 更新元素，不再一次性组合/测量全部卡片；② `CollapsingTitle` 新增 `enableBlur`、`SubpageHeader` 新增 `glassBlur`，规则创建/编辑页传 `glassBlur = false`，关闭滚动时每帧对复杂表单内容的重模糊与 hazeSource 采集（标题退回实底渐隐，其它页面保持毛玻璃）；新增 `RuleCreatorScrollPerformanceTest` 2 项 |
 | R47 | 发布版构建、文档与留档脚本同步 | 完成 `:app:assembleRelease`（R8 后 `app-release-unsigned.apk` 5.96 MB，19:24:44）并用本机 debug keystore 对齐签名 `app-release-local-signed.apk` 5.98 MB（19:25:09，SHA-256 `92e6231a…fca17c`，已 adb 安装 M098FE）；重写 `docs/CUSTOM_RULE_BUILDER.md` 覆盖四步分组/加号差异应用/目标定位规则/提示气泡/滚动优化；重写 `docs/MODIFICATIONS.md` 第 4–7 节（最新文件清单、构建/测试/发布版签名说明、限制与重打要点）；新增 `docs/reapply/regenerate-patch.ps1`、`verify-patch.ps1`、`apply-custom-modifications.ps1`、`build-release.ps1` 并重新生成/验证统一补丁；单测 1528 项（1 既有 JDK 25 环境失败） |
+| R48 | 同步个人 Fork 并发布首版 Release | README 新增「分支来源与差异优化（Fork 说明）」与 Fork 更新日志；推送代码到 `https://github.com/Ghd-0802/SheepSkip`；构建并发布首版 Release `v2.6.204-fork.1`（APK + 统一补丁资产） |
 
 **未改动**：`UpdateChecker` 对下载更新包的签名校验（提示「安装包签名不符」，与 R7 不是同一处）；手动「打开快照」入口；快照学习/录制主流程；旧自定义规则字段编辑逻辑（仅对 v2 构建规则加了互斥保护）。
 
@@ -742,7 +743,7 @@ ow >= displayPageAt、无 fragment 缓存、无 ngine.post）。
 
 ## 4. 涉及文件清单
 
-> 以下清单与 `docs/reapply/custom-modifications.patch`（相对基线 `6cc0f13`）一一对应：新增 34 个文件（含源码、测试、文档与留档脚本）、修改 20 个文件；共 54 个文件（补丁文件自身不计入 diff）。
+> 以下清单与 `docs/reapply/custom-modifications.patch`（相对基线 `6cc0f13`）一一对应：新增 34 个文件（含源码、测试、文档与留档脚本）、修改 21 个文件；共 55 个文件（补丁文件自身不计入 diff）。
 
 ### 4.1 新增文件
 
@@ -807,6 +808,7 @@ ow >= displayPageAt、无 fragment 缓存、无 ngine.post）。
 | `app/src/test/java/com/sheepskip/app/SettingsLayoutTest.kt` | 与新行为一致的两处断言更新 |
 | `app/src/test/java/com/sheepskip/app/SkipFeedbackOverlayTest.kt` | 新增 `customRuleHitToastReusesTheSameSmallFeedbackBubble`（共 3 项） |
 | `app/src/test/java/com/sheepskip/app/engine/SnapshotLearningTest.kt` | 快照学习相关测试更新 |
+| `README.md` | 新增「分支来源与差异优化（Fork 说明）」：上游仓库与基线提交、本 Fork 相比上游的差异优化表、Fork 更新日志、签名/使用注意事项（2026-12-30） |
 
 ---
 

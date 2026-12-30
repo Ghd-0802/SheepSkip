@@ -1,8 +1,8 @@
 diff --git a/README.md b/README.md
-index 994fd50..d0880c7 100644
+index 994fd50..6fac7f2 100644
 --- a/README.md
 +++ b/README.md
-@@ -26,6 +26,43 @@
+@@ -26,6 +26,44 @@
  > **羊跳跳不是 GKD 官方应用**，与 GKD 项目无隶属关系。规则执行层内联了
  > [GKD](https://github.com/gkd-kit/gkd) v1.13.2 的源码并按 GPL-3.0 开源，详见 [上游说明](docs/UPSTREAM.md)。
  
@@ -27,7 +27,7 @@ index 994fd50..d0880c7 100644
 +| 提示气泡统一 | 自定义规则命中提示与主程序跳过提示统一使用 `SkipFeedbackOverlay` 无障碍小气泡（由 `SkipService.showCustomRuleToast` / `PureCompanionController.showSkipFeedback` 渲染），不再用系统大号 Toast |
 +| 订阅更新 | 每个来源 10 秒硬超时并跳过；主/备/辅助源/镜像并发拉取；修改订阅源页显示上次更新成功/失败与时间 |
 +| 快照学习体验 | 学习完成 Toast 并回到羊跳跳，最新快照呼吸高亮约 3 秒；快照瀑布流每页 6 张懒加载；悬浮条/定格遮罩/快照选点页显示当前 Activity；跨包 Dialog 类纳入页面身份 |
-+| 编辑页性能与布局 | 编辑页关闭标题 Haze 毛玻璃逐帧重模糊（其它页面保持毛玻璃）；元素规则卡稳定复用（`key(rule.id)`）并始终位于第③步「规则配置」卡片内部 |
++| 编辑页性能与布局 | 编辑页关闭标题 Haze 毛玻璃逐帧重模糊（其它页面保持毛玻璃）；第③步「规则配置」按连续卡片分段渲染（`StepThreeCardSegment`：首段圆角+每张元素规则一段，视觉上仍是一张连续卡片），但每张元素规则是独立 `itemsIndexed` Lazy item 并用 `key(rule.id)` 复用，只组合/测量可见卡片，滑动不卡顿 |
 +| 发布与留档 | 统一补丁与 `docs/reapply/*.ps1` 留档脚本（重生成/验证/应用/发布构建）；R8 发布版 5.96 MB；`docs/MODIFICATIONS.md`、`docs/CUSTOM_RULE_BUILDER.md`、`docs/POSTMORTEM_ACTIVITY_DIALOG.md` 完整记录 |
 +
 +### 更新日志（Fork）
@@ -35,6 +35,7 @@ index 994fd50..d0880c7 100644
 +- **2026-12-30 · v2.6.204-fork.1（首个 Fork Release）**：同步上游 `2.6.204`（`6cc0f13`）并合入上述全部差异优化；全量单测 1528 项（仅既有 JDK 25 环境用例 `UpdateNetworkTest` 失败，5 跳过）；真机 M098FE（Xiaomi HyperOS / Android 17）验证悬浮层 Dialog 页面识别（关闭特权）与自定义规则提示小气泡；提供 Debug/本地签名 Release APK 与统一补丁。
 +- **2026-12-30 · v2.6.204-fork.2**：修正元素规则卡视觉层级——卡片与标题「③ 规则配置」同处第③步规则配置卡片内部（不再拆到步骤卡外部），保留关闭标题毛玻璃的性能优化与 `key(rule.id)` 复用；文档与回归测试同步。
 +- **2026-12-30 · 偏移点击（本地构建）**：最终操作新增「偏移点击」：快照内分两步（先选目标元素，再点选偏移后的点击位置），按元素中心为原点、元素宽高为 100% 计算 X/Y 偏移百分比（如 `X +25.00% / Y -12.50%`），编译为 `clickCenter` + 元素相对 `position: width*(0.5+ox), height*(0.5+oy)`，运行时按命中元素当前边界计算最终点击坐标。
++- **2026-12-30 · 规则编辑页滚动优化（本地构建）**：第③步恢复/保持「同一张连续卡片」的视觉层级，同时把每张 `ElementRuleCard` 拆成独立 `itemsIndexed` Lazy 分段（`StepThreeCardSegment` 负责首段/中间段/末段圆角与描边拼接），解决 R49 单卡内部 Column 整体测量导致的上下滑动卡顿；关闭标题毛玻璃优化保留。
 +- **2026-12-29 · R1–R47（内部迭代留档）**：按编号记录在 [docs/MODIFICATIONS.md](docs/MODIFICATIONS.md)，含每次构建产物、测试基线、事故复盘与重打补丁方法。
 +
 +### 注意事项
@@ -3536,10 +3537,10 @@ index 0000000..a035d25
 +}
 diff --git a/app/src/main/java/com/sheepskip/app/ui/pages/RuleCreatorPage.kt b/app/src/main/java/com/sheepskip/app/ui/pages/RuleCreatorPage.kt
 new file mode 100644
-index 0000000..1f55f19
+index 0000000..c2d8372
 --- /dev/null
 +++ b/app/src/main/java/com/sheepskip/app/ui/pages/RuleCreatorPage.kt
-@@ -0,0 +1,1212 @@
+@@ -0,0 +1,1291 @@
 +package com.sheepskip.app.ui.pages
 +
 +import android.widget.Toast
@@ -3548,6 +3549,7 @@ index 0000000..1f55f19
 +import androidx.compose.foundation.clickable
 +import androidx.compose.foundation.layout.Arrangement
 +import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.ColumnScope
 +import androidx.compose.foundation.layout.PaddingValues
 +import androidx.compose.foundation.layout.Row
 +import androidx.compose.foundation.layout.Spacer
@@ -3558,6 +3560,7 @@ index 0000000..1f55f19
 +import androidx.compose.foundation.layout.navigationBarsPadding
 +import androidx.compose.foundation.layout.padding
 +import androidx.compose.foundation.lazy.LazyColumn
++import androidx.compose.foundation.lazy.itemsIndexed
 +import androidx.compose.foundation.lazy.rememberLazyListState
 +import androidx.compose.foundation.rememberScrollState
 +import androidx.compose.foundation.shape.RoundedCornerShape
@@ -3585,7 +3588,15 @@ index 0000000..1f55f19
 +import androidx.compose.ui.Alignment
 +import androidx.compose.ui.Modifier
 +import androidx.compose.ui.draw.clip
++import androidx.compose.ui.draw.drawBehind
++import androidx.compose.ui.geometry.CornerRadius
++import androidx.compose.ui.geometry.Rect
++import androidx.compose.ui.geometry.RoundRect
++import androidx.compose.ui.graphics.Path
++import androidx.compose.ui.graphics.drawscope.Stroke
++import androidx.compose.ui.graphics.drawscope.clipRect
 +import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.platform.LocalDensity
 +import androidx.compose.ui.text.font.FontWeight
 +import androidx.compose.ui.unit.dp
 +import androidx.compose.ui.unit.sp
@@ -4166,10 +4177,10 @@ index 0000000..1f55f19
 +                state = scroll,
 +                contentPadding = PaddingValues(start = LsSpace.page, end = LsSpace.page,
 +                    top = top + LsSpace.card, bottom = LsSpace.card),
-+                verticalArrangement = Arrangement.spacedBy(LsSpace.card),
++                verticalArrangement = Arrangement.Top,
 +            ) {
 +                item {
-+                    LSCard {
++                    LSCard(Modifier.padding(bottom = LsSpace.card)) {
 +                        DescriptionSection(
 +                            spec = spec, enabled = !saving && !loadingSnapshot,
 +                            onSpecChange = { spec = it },
@@ -4177,7 +4188,7 @@ index 0000000..1f55f19
 +                    }
 +                }
 +                item {
-+                    LSCard {
++                    LSCard(Modifier.padding(bottom = LsSpace.card)) {
 +                        MatchWindowSection(
 +                            spec = spec, enabled = !saving && !loadingSnapshot,
 +                            onSpecChange = { spec = it },
@@ -4188,9 +4199,14 @@ index 0000000..1f55f19
 +                        )
 +                    }
 +                }
-+                item {
-+                    // ③ 规则配置：标题、添加按钮与全部元素规则卡片同处于这一张步骤卡内部。
-+                    LSCard {
++                // ③ 规则配置：标题与元素规则卡片仍属于同一张连续卡片（第一段 + 每张卡片一段），
++                // 但每张 ElementRuleCard 是独立 Lazy item：只组合/测量可见卡片，滑动不再整体测量。
++                item(key = "creator-step3-header") {
++                    StepThreeCardSegment(
++                        first = true,
++                        last = spec.elements.isEmpty(),
++                        modifier = if (spec.elements.isEmpty()) Modifier.padding(bottom = LsSpace.card) else Modifier,
++                    ) {
 +                        Row(verticalAlignment = Alignment.CenterVertically) {
 +                            Text("③ 规则配置", color = c.accentText, fontSize = 12.sp,
 +                                fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
@@ -4210,55 +4226,59 @@ index 0000000..1f55f19
 +                                    color = c.textSecondary, fontSize = 12.sp)
 +                            }
 +                        } else {
-+                            Column(verticalArrangement = Arrangement.spacedBy(LsSpace.rulesGap)) {
-+                                Text("全部元素规则需同时满足（AND）", color = c.textSecondary, fontSize = 12.sp)
-+                                spec.elements.forEachIndexed { index, rule ->
-+                                    key(rule.id) {
-+                                        ElementRuleCard(
-+                                            rule = rule, index = index,
-+                                            enabled = !saving && !loadingSnapshot,
-+                                            onRename = { name ->
-+                                                spec = spec.copy(elements = spec.elements.map { item ->
-+                                                    if (item.id == rule.id) item.copy(name = name) else item
-+                                                })
-+                                            },
-+                                            onModeChange = { mode -> changeMode(index, mode) },
-+                                            onCompareChange = { op ->
-+                                                spec = spec.copy(elements = spec.elements.map { item ->
-+                                                    if (item.id == rule.id) item.copy(compare = op, selectorOverride = null) else item
-+                                                })
-+                                            },
-+                                            onValueChange = { text ->
-+                                                spec = spec.copy(elements = spec.elements.map { item ->
-+                                                    if (item.id == rule.id) item.copy(value = text.toIntOrNull(), selectorOverride = null) else item
-+                                                })
-+                                            },
-+                                            onKeywordChange = { text ->
-+                                                spec = spec.copy(elements = spec.elements.map { item ->
-+                                                    if (item.id == rule.id) item.copy(keyword = text, selectorOverride = null) else item
-+                                                })
-+                                            },
-+                                            selectorText = ElementSelectorBuilder.effectiveSelector(rule),
-+                                            customSelector = rule.selectorOverride != null,
-+                                            onSelectorChange = { text ->
-+                                                spec = spec.copy(elements = spec.elements.map { item ->
-+                                                    if (item.id == rule.id) item.copy(selectorOverride = text) else item
-+                                                })
-+                                            },
-+                                            onResetSelector = {
-+                                                spec = spec.copy(elements = spec.elements.map { item ->
-+                                                    if (item.id == rule.id) item.copy(selectorOverride = null) else item
-+                                                })
-+                                            },
-+                                            onReselectRange = { openRangeViewer(index) },
-+                                            onPickNewSnapshot = { beginPicker(PickerDestination.UpdateElement(index)) },
-+                                            onDelete = {
-+                                                spec = spec.copy(elements = spec.elements.filterNot { it.id == rule.id })
-+                                            },
-+                                        )
-+                                    }
-+                                }
-+                            }
++                            Text("全部元素规则需同时满足（AND）", color = c.textSecondary, fontSize = 12.sp)
++                        }
++                    }
++                }
++                itemsIndexed(spec.elements, key = { _, item -> "creator-step3-el:${item.id}" }) { index, rule ->
++                    StepThreeCardSegment(
++                        first = false,
++                        last = index == spec.elements.lastIndex,
++                        modifier = if (index == spec.elements.lastIndex) Modifier.padding(bottom = LsSpace.card) else Modifier,
++                    ) {
++                        key(rule.id) {
++                            ElementRuleCard(
++                                rule = rule, index = index,
++                                enabled = !saving && !loadingSnapshot,
++                                onRename = { name ->
++                                    spec = spec.copy(elements = spec.elements.map { item ->
++                                        if (item.id == rule.id) item.copy(name = name) else item
++                                    })
++                                },
++                                onModeChange = { mode -> changeMode(index, mode) },
++                                onCompareChange = { op ->
++                                    spec = spec.copy(elements = spec.elements.map { item ->
++                                        if (item.id == rule.id) item.copy(compare = op, selectorOverride = null) else item
++                                    })
++                                },
++                                onValueChange = { text ->
++                                    spec = spec.copy(elements = spec.elements.map { item ->
++                                        if (item.id == rule.id) item.copy(value = text.toIntOrNull(), selectorOverride = null) else item
++                                    })
++                                },
++                                onKeywordChange = { text ->
++                                    spec = spec.copy(elements = spec.elements.map { item ->
++                                        if (item.id == rule.id) item.copy(keyword = text, selectorOverride = null) else item
++                                    })
++                                },
++                                selectorText = ElementSelectorBuilder.effectiveSelector(rule),
++                                customSelector = rule.selectorOverride != null,
++                                onSelectorChange = { text ->
++                                    spec = spec.copy(elements = spec.elements.map { item ->
++                                        if (item.id == rule.id) item.copy(selectorOverride = text) else item
++                                    })
++                                },
++                                onResetSelector = {
++                                    spec = spec.copy(elements = spec.elements.map { item ->
++                                        if (item.id == rule.id) item.copy(selectorOverride = null) else item
++                                    })
++                                },
++                                onReselectRange = { openRangeViewer(index) },
++                                onPickNewSnapshot = { beginPicker(PickerDestination.UpdateElement(index)) },
++                                onDelete = {
++                                    spec = spec.copy(elements = spec.elements.filterNot { it.id == rule.id })
++                                },
++                            )
 +                        }
 +                    }
 +                }
@@ -4517,6 +4537,66 @@ index 0000000..1f55f19
 +            }
 +        }
 +    }
++}
++
++@Composable
++private fun StepThreeCardSegment(
++    first: Boolean,
++    last: Boolean,
++    modifier: Modifier = Modifier,
++    content: @Composable ColumnScope.() -> Unit,
++) {
++    val c = ls
++    val density = LocalDensity.current
++    val radius = 22.dp
++    val shape = RoundedCornerShape(
++        topStart = if (first) radius else 0.dp,
++        topEnd = if (first) radius else 0.dp,
++        bottomEnd = if (last) radius else 0.dp,
++        bottomStart = if (last) radius else 0.dp,
++    )
++    val blurEnabled = com.sheepskip.app.ui.UiCompatibility.blurEnabled(
++        android.os.Build.VERSION.SDK_INT, com.sheepskip.app.ui.LocalBlurEnabled.current,
++    )
++    val fill = if (blurEnabled) c.glassFill else com.sheepskip.app.ui.glassFallback()
++    Column(
++        modifier = modifier
++            .fillMaxWidth()
++            .clip(shape)
++            .background(fill, shape)
++            .drawBehind {
++                val r = with(density) { radius.toPx() }
++                val corner = CornerRadius(r, r)
++                val none = CornerRadius(0f, 0f)
++                val path = Path().apply {
++                    addRoundRect(RoundRect(
++                        rect = Rect(0f, 0f, size.width, size.height),
++                        topLeft = if (first) corner else none,
++                        topRight = if (first) corner else none,
++                        bottomRight = if (last) corner else none,
++                        bottomLeft = if (last) corner else none,
++                    ))
++                }
++                val strokeWidth = 1.dp.toPx()
++                // 只描外轮廓：首段跳过底边、末段跳过顶边、中间段只留左右两条边，
++                // 这样多个 Lazy item 拼起来仍是一张连续的 ③ 规则配置卡片。
++                clipRect(
++                    left = 0f,
++                    top = if (first) 0f else strokeWidth / 2f,
++                    right = size.width,
++                    bottom = if (last) size.height else size.height - strokeWidth / 2f,
++                ) {
++                    drawPath(path = path, color = c.glassBorder, style = Stroke(width = strokeWidth))
++                }
++            }
++            .padding(
++                start = 16.dp,
++                end = 16.dp,
++                top = if (first) 16.dp else LsSpace.rulesGap,
++                bottom = if (last) 16.dp else 0.dp,
++            ),
++        content = content,
++    )
 +}
 +
 +@Composable
@@ -7604,10 +7684,10 @@ index 0000000..5295b85
 +}
 diff --git a/app/src/test/java/com/sheepskip/app/ui/pages/RuleCreatorScrollPerformanceTest.kt b/app/src/test/java/com/sheepskip/app/ui/pages/RuleCreatorScrollPerformanceTest.kt
 new file mode 100644
-index 0000000..c9b7cae
+index 0000000..30f888f
 --- /dev/null
 +++ b/app/src/test/java/com/sheepskip/app/ui/pages/RuleCreatorScrollPerformanceTest.kt
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,36 @@
 +package com.sheepskip.app.ui.pages
 +
 +import java.io.File
@@ -7615,19 +7695,23 @@ index 0000000..c9b7cae
 +import org.junit.Assert.assertTrue
 +import org.junit.Test
 +
-+/** 规则编辑器护栏：元素规则必须位于第③步「规则配置」卡片内部，且编辑页关闭标题毛玻璃逐帧重模糊。 */
++/** 规则编辑器护栏：元素规则视觉上属于第③步同一张连续卡片，但每张卡是独立 Lazy item（避免整块测量卡顿）；编辑页关闭标题毛玻璃。 */
 +class RuleCreatorScrollPerformanceTest {
 +    private val root = File("src/main/java/com/sheepskip/app")
 +
-+    @Test fun elementRuleCardsStayInsideStepThreeConfigCard() {
++    @Test fun elementRuleCardsStayInsideStepThreeCardAsIndependentLazySegments() {
 +        val page = root.resolve("ui/pages/RuleCreatorPage.kt").readText()
-+        assertFalse("元素规则不得再作为第③步卡片之外的独立 Lazy item", page.contains("itemsIndexed(spec.elements"))
-+        assertFalse(page.contains("import androidx.compose.foundation.lazy.itemsIndexed"))
-+        assertTrue(page.contains("spec.elements.forEachIndexed { index, rule ->"))
++        assertTrue(page.contains("import androidx.compose.foundation.lazy.itemsIndexed"))
++        assertTrue(page.contains("itemsIndexed(spec.elements, key = { _, item -> \"creator-step3-el:${'$'}{item.id}\" })"))
++        assertTrue(page.contains("StepThreeCardSegment("))
++        assertTrue(page.contains("first = true,"))
++        assertTrue(page.contains("last = spec.elements.isEmpty()"))
++        assertTrue(page.contains("last = index == spec.elements.lastIndex"))
++        assertFalse("不得把所有元素卡片塞回同一个 Column 测量", page.contains("spec.elements.forEachIndexed { index, rule ->"))
 +        assertTrue(page.contains("key(rule.id)"))
 +        assertTrue(page.contains("filterNot { it.id == rule.id }"))
 +        val stepThree = page.substringAfter("Text(\"③ 规则配置\"").substringBefore("FinalActionSection(")
-+        assertTrue("ElementRuleCard 必须位于第③步规则配置卡片内部", stepThree.contains("ElementRuleCard("))
++        assertTrue("ElementRuleCard 必须仍位于第③步连续卡片片段内", stepThree.contains("StepThreeCardSegment(") && stepThree.contains("ElementRuleCard("))
 +    }
 +
 +    @Test fun editorDisablesPerFrameHeaderHazeBlur() {
@@ -7760,10 +7844,10 @@ index 0000000..019ad28
 +- 已知边界：像素类条件（范围/宽高）按快照像素编译，跨设备可能失配；草稿不进备份导出，重装/清数据会丢失；大模型自动化/性能指标以当前真机为准，未做低端机基准。
 diff --git a/docs/MODIFICATIONS.md b/docs/MODIFICATIONS.md
 new file mode 100644
-index 0000000..e083512
+index 0000000..5341a38
 --- /dev/null
 +++ b/docs/MODIFICATIONS.md
-@@ -0,0 +1,976 @@
+@@ -0,0 +1,988 @@
 +# SheepSkip 定制修改总说明（复现 / 随官方更新重打）
 +
 +> 适用基线：官方仓库 `https://github.com/Daoqingjun/SheepSkip`，版本 2.6.204，提交 `6cc0f13`（`main`）。
@@ -7771,7 +7855,7 @@ index 0000000..e083512
 +> 完整的统一补丁见 `docs/reapply/custom-modifications.patch`（相对上述基线提交生成）。
 +> **最终状态（2026-12-29 19:25 构建归档）**
 +> - 本地分支 `local/custom-modifications`（不 push），最新改动 R1–R47，按 R 编号分 commit 留档；回退用 `git reset --hard <sha>`。
-+> - Debug APK：41.92 MB，2026-12-30 09:26:14（含 R50 偏移点击，本地未推送）；Release（R49/fork.2）：`app-release-unsigned.apk` 5.96 MB，本机 debug key 签名 `app-release-local-signed.apk` 5.98 MB（2026-12-30 09:17:44，证书 SHA-256 `92e6231a…fca17c`），Fork Release `v2.6.204-fork.2` 资产；设备 M098FE（Android 17 / SDK 37）。
++> - Debug APK：41.93 MB，2026-12-30 09:35:39（含 R50 偏移点击 + R51 滚动优化，本地未推送）；Release（R49/fork.2）：`app-release-unsigned.apk` 5.96 MB，本机 debug key 签名 `app-release-local-signed.apk` 5.98 MB（2026-12-30 09:17:44，证书 SHA-256 `92e6231a…fca17c`），Fork Release `v2.6.204-fork.2` 资产；设备 M098FE（Android 17 / SDK 37）。
 +> - 单测：1528 项，仅既有 JDK 25 环境用例 `UpdateNetworkTest.manifestReadsRedirectedBodyAndRejectsHttpErrorsAndOversizedPayloads` 失败，5 跳过。
 +> - 统一补丁与留档脚本：`docs/reapply/custom-modifications.patch`、`apply-custom-modifications.ps1`、`regenerate-patch.ps1`、`verify-patch.ps1`、`build-release.ps1`；本次已重新生成并验证。
 +
@@ -7831,6 +7915,7 @@ index 0000000..e083512
 +| R48 | 同步个人 Fork 并发布首版 Release | README 新增「分支来源与差异优化（Fork 说明）」与 Fork 更新日志；推送代码到 `https://github.com/Ghd-0802/SheepSkip`；构建并发布首版 Release `v2.6.204-fork.1`（APK + 统一补丁资产） |
 +| R49 | 修正元素规则卡层级：回到第③步「规则配置」卡片内部 | R46 把元素规则拆成独立 `itemsIndexed` Lazy item 后视觉上跑到了第③步卡片外部；现恢复为单个 `item { LSCard { 标题 + 添加按钮 + Column(全部 ElementRuleCard) } }`，每张卡片 `key(rule.id)` 稳定复用并按 id 更新；保留 `glassBlur = false` 关闭编辑页标题逐帧毛玻璃的性能优化；更新 `RuleCreatorScrollPerformanceTest` 断言层级关系；README 差异表/更新日志与文档同步，Fork 发布 `v2.6.204-fork.2` |
 +| R50 | 最终操作新增「偏移点击」：快照两步选元素 + 点坐标，按元素中心与宽高计算偏移百分比，执行时取元素中心并点击偏移位置 | 新增 `ActionType.OFFSET_CLICK("偏移点击")` 与 `FinalAction.offsetXPercent/offsetYPercent`、`OffsetClickMath.offsetPercent`（快照点坐标 − 元素中心像素 ÷ 元素宽/高 × 100%）；创建页两步选点（`ViewerRequest.OffsetElement` 选元素 → `OffsetPoint` 同快照点坐标，点选时实时计算并保存偏移百分比，摘要展示 `目标 + X/Y 偏移%`）；编译为原生 `clickCenter` + `position.left = "width * (0.5 + ox/100)"`、`top = "height * (0.5 + oy/100)"`，运行时由 GKD `RulePositionCompilation` 按命中元素当前 `bounds` 计算；目标定位规则文本框、触摸方式/点击时长继续适用；校验缺元素/缺偏移/定位规则为空；新增 `OffsetClickTest` 3 项。按要求仅本地修改，未提交/推送 GitHub |
++| R51 | 规则编辑页上下滑动又卡顿：第③步按连续卡片分段懒加载 | 根因：R49 为把元素规则放回「③ 规则配置」卡片内部，改回单 `item { LSCard { Column(全部 ElementRuleCard) } }`，所有卡片一次性组合/测量导致滚动卡顿。修复：新增 `StepThreeCardSegment(first,last)` 自绘每一段卡片背景/圆角/描边（首段圆角、中间段只描左右边、末段圆角，拼接成一张连续卡片）；`LazyColumn` 改为 `Arrangement.Top` + 各卡片/分段手动底部间距（16dp）；第③步头部分段 `item(key="creator-step3-header")` + 元素规则 `itemsIndexed(spec.elements, key="creator-step3-el:id")` 独立分段，每段内部 `key(rule.id)`；视觉上仍是一张「③ 规则配置」卡片内部，但只组合/测量可见卡片；保留 `glassBlur=false`；更新 `RuleCreatorScrollPerformanceTest` 断言；Debug 41.93 MB（09:35:39），全量 1531 项仅既有 JDK 25 失败。仅本地修改，未推送 GitHub |
 +
 +**未改动**：`UpdateChecker` 对下载更新包的签名校验（提示「安装包签名不符」，与 R7 不是同一处）；手动「打开快照」入口；快照学习/录制主流程；旧自定义规则字段编辑逻辑（仅对 v2 构建规则加了互斥保护）。
 +
@@ -8102,6 +8187,17 @@ index 0000000..e083512
 +  其中 `0.5 + offsetXPercent/100`、`0.5 + offsetYPercent/100`。GKD `RulePositionCompilation` 中 `left/top` 相对命中元素边界计算：`x = bounds.left + width * (0.5 + ox/100)`、`y = bounds.top + height * (0.5 + oy/100)`，等价于命中元素当前中心 + 偏移；随元素移动/尺寸变化自动跟随。meta `learnedTap` 同样包含 OFFSET_CLICK。
 +- **校验**：`ActionType.OFFSET_CLICK` 要求目标元素存在、生效定位规则非空、偏移百分比非空且有限/在合理范围内；缺项提示「请设置偏移点击的目标元素」「请点选偏移坐标（先选元素再点选位置）」等；`tapActions` 点击时长校验包含 OFFSET_CLICK。
 +- **验证**：新增 `OffsetClickTest` 3/3（偏移百分比按中心/宽高换算、编译 `clickCenter` 表达式与序列化往返、缺元素/缺坐标/空定位规则校验）；`CustomRuleBuilderTest` 23/23、`TargetSelectorOverrideTest` 2/2；全量 1531 项，仅既有 JDK 25 `UpdateNetworkTest` 失败，5 跳过；Debug APK 41.92 MB（2026-12-30 09:26:14）。**按要求未执行任何 GitHub 提交/推送/Release 操作。**
++
++### 2.32 编辑页滚动卡顿修正：连续卡片 + 分段懒加载（R51）
++
++- **问题**：R49 把元素规则卡放回第③步同一张 `LSCard` 内部的 `Column` 后，层级正确了，但全部 `ElementRuleCard` 又变成单 item 一次性组合/测量，上下滑动卡顿复发。
++- **解决思路**：同时满足「视觉上在同一张第③步卡片内部」和「每张元素规则卡独立 Lazy item」：
++  - 新增 `RuleCreatorPage.kt` 私有 `StepThreeCardSegment(first: Boolean, last: Boolean)`：按当前段落绘制 `RoundedCornerShape`（首段上圆角 22dp、末段下圆角 22dp、中间段直角）与半透明卡面 `glassFill`（未开启模糊时用 `glassFallback()`）；`drawBehind` 自绘外轮廓描边并用 `clipRect` 裁掉段间拼接边（首段不画底边、末段不画顶边、中间段只画左右两边），多段拼接后就是一张连续卡片；内边距左右 16dp、首段上 16dp、非首段上 10dp、末段下 16dp。
++  - `LazyColumn` 的 `verticalArrangement` 由 `spacedBy(LsSpace.card)` 改为 `Arrangement.Top`：第①步描述卡、第②步匹配窗口卡各自加底部 16dp，第③步末段（或空态首段）底部 16dp，第④步最终操作卡不加（列表 contentPadding bottom 16 保留），保持原卡片间距。
++  - 第③步拆为：`item(key = "creator-step3-header")`（`StepThreeCardSegment(first=true, last=spec.elements.isEmpty())` 包含标题「③ 规则配置」、右上角 `+`、空态提示或「全部元素规则需同时满足（AND）」）+ `itemsIndexed(spec.elements, key = { _, item -> "creator-step3-el:${item.id}" })`，每段 `StepThreeCardSegment(first=false, last=index==spec.elements.lastIndex)` 内部 `key(rule.id) { ElementRuleCard(...) }`；回调仍按 `rule.id` 更新（重命名/比较/数值/关键字/选择器/恢复自动/删除），`onModeChange`、`onReselectRange`、`onPickNewSnapshot` 用当前 index。
++  - 保留 `SubpageHeader(... glassBlur = false)`，编辑页仍不做标题逐帧毛玻璃。
++- **效果**：视觉层级仍是「③ 规则配置」一张连续卡片内部包含每张元素规则卡；但滚动时 LazyColumn 只组合/测量进入可视范围的元素卡片分段，不再整块测量所有元素组件。
++- **验证**：`RuleCreatorScrollPerformanceTest` 2/2（断言 `itemsIndexed(spec.elements, key=...)`、`StepThreeCardSegment` 首/末段逻辑、`ElementRuleCard` 位于第三步片段内、无 `spec.elements.forEachIndexed`、`glassBlur = false`）；全量 1531 项，仅既有 JDK 25 `UpdateNetworkTest` 失败，5 跳过；Debug APK 41.93 MB（2026-12-30 09:35:39）。按要求仅本地提交，未推送 GitHub。
 +### 2.2 默认名称与草稿（R2）
 +
 +- 新建规则页自动填名称「自定义规则N」：N 取最小未占用正整数，跨本机规则 `note` 与草稿名称去重（`CustomRuleSpecs.defaultRuleName` / `Store.nextCustomRuleName`）。

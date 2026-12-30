@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -43,7 +45,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -624,10 +634,10 @@ private fun RuleCreatorContent(
                 state = scroll,
                 contentPadding = PaddingValues(start = LsSpace.page, end = LsSpace.page,
                     top = top + LsSpace.card, bottom = LsSpace.card),
-                verticalArrangement = Arrangement.spacedBy(LsSpace.card),
+                verticalArrangement = Arrangement.Top,
             ) {
                 item {
-                    LSCard {
+                    LSCard(Modifier.padding(bottom = LsSpace.card)) {
                         DescriptionSection(
                             spec = spec, enabled = !saving && !loadingSnapshot,
                             onSpecChange = { spec = it },
@@ -635,7 +645,7 @@ private fun RuleCreatorContent(
                     }
                 }
                 item {
-                    LSCard {
+                    LSCard(Modifier.padding(bottom = LsSpace.card)) {
                         MatchWindowSection(
                             spec = spec, enabled = !saving && !loadingSnapshot,
                             onSpecChange = { spec = it },
@@ -646,9 +656,14 @@ private fun RuleCreatorContent(
                         )
                     }
                 }
-                item {
-                    // ③ 规则配置：标题、添加按钮与全部元素规则卡片同处于这一张步骤卡内部。
-                    LSCard {
+                // ③ 规则配置：标题与元素规则卡片仍属于同一张连续卡片（第一段 + 每张卡片一段），
+                // 但每张 ElementRuleCard 是独立 Lazy item：只组合/测量可见卡片，滑动不再整体测量。
+                item(key = "creator-step3-header") {
+                    StepThreeCardSegment(
+                        first = true,
+                        last = spec.elements.isEmpty(),
+                        modifier = if (spec.elements.isEmpty()) Modifier.padding(bottom = LsSpace.card) else Modifier,
+                    ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("③ 规则配置", color = c.accentText, fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
@@ -668,55 +683,59 @@ private fun RuleCreatorContent(
                                     color = c.textSecondary, fontSize = 12.sp)
                             }
                         } else {
-                            Column(verticalArrangement = Arrangement.spacedBy(LsSpace.rulesGap)) {
-                                Text("全部元素规则需同时满足（AND）", color = c.textSecondary, fontSize = 12.sp)
-                                spec.elements.forEachIndexed { index, rule ->
-                                    key(rule.id) {
-                                        ElementRuleCard(
-                                            rule = rule, index = index,
-                                            enabled = !saving && !loadingSnapshot,
-                                            onRename = { name ->
-                                                spec = spec.copy(elements = spec.elements.map { item ->
-                                                    if (item.id == rule.id) item.copy(name = name) else item
-                                                })
-                                            },
-                                            onModeChange = { mode -> changeMode(index, mode) },
-                                            onCompareChange = { op ->
-                                                spec = spec.copy(elements = spec.elements.map { item ->
-                                                    if (item.id == rule.id) item.copy(compare = op, selectorOverride = null) else item
-                                                })
-                                            },
-                                            onValueChange = { text ->
-                                                spec = spec.copy(elements = spec.elements.map { item ->
-                                                    if (item.id == rule.id) item.copy(value = text.toIntOrNull(), selectorOverride = null) else item
-                                                })
-                                            },
-                                            onKeywordChange = { text ->
-                                                spec = spec.copy(elements = spec.elements.map { item ->
-                                                    if (item.id == rule.id) item.copy(keyword = text, selectorOverride = null) else item
-                                                })
-                                            },
-                                            selectorText = ElementSelectorBuilder.effectiveSelector(rule),
-                                            customSelector = rule.selectorOverride != null,
-                                            onSelectorChange = { text ->
-                                                spec = spec.copy(elements = spec.elements.map { item ->
-                                                    if (item.id == rule.id) item.copy(selectorOverride = text) else item
-                                                })
-                                            },
-                                            onResetSelector = {
-                                                spec = spec.copy(elements = spec.elements.map { item ->
-                                                    if (item.id == rule.id) item.copy(selectorOverride = null) else item
-                                                })
-                                            },
-                                            onReselectRange = { openRangeViewer(index) },
-                                            onPickNewSnapshot = { beginPicker(PickerDestination.UpdateElement(index)) },
-                                            onDelete = {
-                                                spec = spec.copy(elements = spec.elements.filterNot { it.id == rule.id })
-                                            },
-                                        )
-                                    }
-                                }
-                            }
+                            Text("全部元素规则需同时满足（AND）", color = c.textSecondary, fontSize = 12.sp)
+                        }
+                    }
+                }
+                itemsIndexed(spec.elements, key = { _, item -> "creator-step3-el:${item.id}" }) { index, rule ->
+                    StepThreeCardSegment(
+                        first = false,
+                        last = index == spec.elements.lastIndex,
+                        modifier = if (index == spec.elements.lastIndex) Modifier.padding(bottom = LsSpace.card) else Modifier,
+                    ) {
+                        key(rule.id) {
+                            ElementRuleCard(
+                                rule = rule, index = index,
+                                enabled = !saving && !loadingSnapshot,
+                                onRename = { name ->
+                                    spec = spec.copy(elements = spec.elements.map { item ->
+                                        if (item.id == rule.id) item.copy(name = name) else item
+                                    })
+                                },
+                                onModeChange = { mode -> changeMode(index, mode) },
+                                onCompareChange = { op ->
+                                    spec = spec.copy(elements = spec.elements.map { item ->
+                                        if (item.id == rule.id) item.copy(compare = op, selectorOverride = null) else item
+                                    })
+                                },
+                                onValueChange = { text ->
+                                    spec = spec.copy(elements = spec.elements.map { item ->
+                                        if (item.id == rule.id) item.copy(value = text.toIntOrNull(), selectorOverride = null) else item
+                                    })
+                                },
+                                onKeywordChange = { text ->
+                                    spec = spec.copy(elements = spec.elements.map { item ->
+                                        if (item.id == rule.id) item.copy(keyword = text, selectorOverride = null) else item
+                                    })
+                                },
+                                selectorText = ElementSelectorBuilder.effectiveSelector(rule),
+                                customSelector = rule.selectorOverride != null,
+                                onSelectorChange = { text ->
+                                    spec = spec.copy(elements = spec.elements.map { item ->
+                                        if (item.id == rule.id) item.copy(selectorOverride = text) else item
+                                    })
+                                },
+                                onResetSelector = {
+                                    spec = spec.copy(elements = spec.elements.map { item ->
+                                        if (item.id == rule.id) item.copy(selectorOverride = null) else item
+                                    })
+                                },
+                                onReselectRange = { openRangeViewer(index) },
+                                onPickNewSnapshot = { beginPicker(PickerDestination.UpdateElement(index)) },
+                                onDelete = {
+                                    spec = spec.copy(elements = spec.elements.filterNot { it.id == rule.id })
+                                },
+                            )
                         }
                     }
                 }
@@ -975,6 +994,66 @@ private fun MatchWindowSection(
             }
         }
     }
+}
+
+@Composable
+private fun StepThreeCardSegment(
+    first: Boolean,
+    last: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val c = ls
+    val density = LocalDensity.current
+    val radius = 22.dp
+    val shape = RoundedCornerShape(
+        topStart = if (first) radius else 0.dp,
+        topEnd = if (first) radius else 0.dp,
+        bottomEnd = if (last) radius else 0.dp,
+        bottomStart = if (last) radius else 0.dp,
+    )
+    val blurEnabled = com.sheepskip.app.ui.UiCompatibility.blurEnabled(
+        android.os.Build.VERSION.SDK_INT, com.sheepskip.app.ui.LocalBlurEnabled.current,
+    )
+    val fill = if (blurEnabled) c.glassFill else com.sheepskip.app.ui.glassFallback()
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(fill, shape)
+            .drawBehind {
+                val r = with(density) { radius.toPx() }
+                val corner = CornerRadius(r, r)
+                val none = CornerRadius(0f, 0f)
+                val path = Path().apply {
+                    addRoundRect(RoundRect(
+                        rect = Rect(0f, 0f, size.width, size.height),
+                        topLeft = if (first) corner else none,
+                        topRight = if (first) corner else none,
+                        bottomRight = if (last) corner else none,
+                        bottomLeft = if (last) corner else none,
+                    ))
+                }
+                val strokeWidth = 1.dp.toPx()
+                // 只描外轮廓：首段跳过底边、末段跳过顶边、中间段只留左右两条边，
+                // 这样多个 Lazy item 拼起来仍是一张连续的 ③ 规则配置卡片。
+                clipRect(
+                    left = 0f,
+                    top = if (first) 0f else strokeWidth / 2f,
+                    right = size.width,
+                    bottom = if (last) size.height else size.height - strokeWidth / 2f,
+                ) {
+                    drawPath(path = path, color = c.glassBorder, style = Stroke(width = strokeWidth))
+                }
+            }
+            .padding(
+                start = 16.dp,
+                end = 16.dp,
+                top = if (first) 16.dp else LsSpace.rulesGap,
+                bottom = if (last) 16.dp else 0.dp,
+            ),
+        content = content,
+    )
 }
 
 @Composable

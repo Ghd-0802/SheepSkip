@@ -1,5 +1,5 @@
 diff --git a/README.md b/README.md
-index 994fd50..4603bca 100644
+index 994fd50..feeb337 100644
 --- a/README.md
 +++ b/README.md
 @@ -26,6 +26,45 @@
@@ -27,7 +27,7 @@ index 994fd50..4603bca 100644
 +| 提示气泡统一 | 自定义规则命中提示与主程序跳过提示统一使用 `SkipFeedbackOverlay` 无障碍小气泡（由 `SkipService.showCustomRuleToast` / `PureCompanionController.showSkipFeedback` 渲染），不再用系统大号 Toast |
 +| 订阅更新 | 每个来源 10 秒硬超时并跳过；主/备/辅助源/镜像并发拉取；修改订阅源页显示上次更新成功/失败与时间 |
 +| 快照学习体验 | 学习完成 Toast 并回到羊跳跳，最新快照呼吸高亮约 3 秒；快照瀑布流每页 6 张懒加载；悬浮条/定格遮罩/快照选点页显示当前 Activity；跨包 Dialog 类纳入页面身份 |
-+| 编辑页性能与布局 | 编辑页关闭标题 Haze 毛玻璃逐帧重模糊；第③步「规则配置」按连续卡片分段渲染（`StepThreeCardSegment`）且每张元素规则是独立 `itemsIndexed` Lazy item（`key(rule.id)`）；编辑页卡片改用 `EditorCard` 实色 + `drawWithCache` 缓存路径，元素卡去掉 `Modifier.clip` 裁剪层与半透明混合，降低每帧 UI 线程绘制/图层合成开销 |
++| 编辑页性能与布局 | 编辑页关闭标题 Haze 毛玻璃逐帧重模糊；第③步「规则配置」按连续卡片分段加分段懒加载（`StepThreeCardSegment` + `itemsIndexed` + `key(rule.id)`），视觉上仍是一张卡片但每段独立组合；同时保留每张卡片/分段的 `Modifier.clip(shape)` GraphicsLayer 缓存，滚动时复用已录制的 RenderNode 层而不是在每帧重绘全部表单内容 |
 +| 发布与留档 | 统一补丁与 `docs/reapply/*.ps1` 留档脚本（重生成/验证/应用/发布构建）；R8 发布版 5.96 MB；`docs/MODIFICATIONS.md`、`docs/CUSTOM_RULE_BUILDER.md`、`docs/POSTMORTEM_ACTIVITY_DIALOG.md` 完整记录 |
 +
 +### 更新日志（Fork）
@@ -36,7 +36,7 @@ index 994fd50..4603bca 100644
 +- **2026-12-30 · v2.6.204-fork.2**：修正元素规则卡视觉层级——卡片与标题「③ 规则配置」同处第③步规则配置卡片内部（不再拆到步骤卡外部），保留关闭标题毛玻璃的性能优化与 `key(rule.id)` 复用；文档与回归测试同步。
 +- **2026-12-30 · 偏移点击（本地构建）**：最终操作新增「偏移点击」：快照内分两步（先选目标元素，再点选偏移后的点击位置），按元素中心为原点、元素宽高为 100% 计算 X/Y 偏移百分比（如 `X +25.00% / Y -12.50%`），编译为 `clickCenter` + 元素相对 `position: width*(0.5+ox), height*(0.5+oy)`，运行时按命中元素当前边界计算最终点击坐标。
 +- **2026-12-30 · 规则编辑页滚动优化（本地构建）**：第③步恢复/保持「同一张连续卡片」的视觉层级，同时把每张 `ElementRuleCard` 拆成独立 `itemsIndexed` Lazy 分段（`StepThreeCardSegment` 负责首段/中间段/末段圆角与描边拼接），解决 R49 单卡内部 Column 整体测量导致的上下滑动卡顿；关闭标题毛玻璃优化保留。
-+- **2026-12-30 · 编辑页绘制层减负（本地构建）**：`RuleCreatorPage` 全部 `LSCard` 换为实色 `EditorCard`（`drawWithCache` 缓存 Path，无裁剪层、无半透明玻璃合成）；`StepThreeCardSegment` 改为 `drawWithCache` 缓存分段 Path，不再每帧 new Path/RoundRect；`ElementRuleCard` 去掉内层 `Modifier.clip`，内卡底色预先 `compositeOver(c.card)` 合成不透明色。
++- **2026-12-30 · 编辑页层缓存修复（本地构建）**：R52 误删每卡 `clip`/RenderNode 层后反而失去滚动时的硬件层缓存；现恢复 R46 同类做法：第③步分段与其它步骤卡片都通过 `Modifier.clip(shape)` 生成独立 GraphicsLayer，每张元素规则仍是独立 Lazy item，滚动只移动/复用层缓存，不再重绘每个表单节点。
 +- **2026-12-29 · R1–R47（内部迭代留档）**：按编号记录在 [docs/MODIFICATIONS.md](docs/MODIFICATIONS.md)，含每次构建产物、测试基线、事故复盘与重打补丁方法。
 +
 +### 注意事项
@@ -3301,10 +3301,10 @@ index abf6bb4..b73a8cf 100644
                              label = { Text("匹配延迟（毫秒）") }, placeholder = { Text("无") }, shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp), colors = fieldColors,
 diff --git a/app/src/main/java/com/sheepskip/app/ui/pages/RuleCreatorElements.kt b/app/src/main/java/com/sheepskip/app/ui/pages/RuleCreatorElements.kt
 new file mode 100644
-index 0000000..895be79
+index 0000000..a035d25
 --- /dev/null
 +++ b/app/src/main/java/com/sheepskip/app/ui/pages/RuleCreatorElements.kt
-@@ -0,0 +1,235 @@
+@@ -0,0 +1,231 @@
 +package com.sheepskip.app.ui.pages
 +
 +import androidx.compose.foundation.background
@@ -3342,7 +3342,6 @@ index 0000000..895be79
 +import androidx.compose.ui.Modifier
 +import androidx.compose.ui.draw.clip
 +import androidx.compose.ui.graphics.Color
-+import androidx.compose.ui.graphics.compositeOver
 +import androidx.compose.ui.text.font.FontWeight
 +import androidx.compose.ui.unit.dp
 +import androidx.compose.ui.unit.sp
@@ -3388,11 +3387,8 @@ index 0000000..895be79
 +    var editingName by remember(rule.id) { mutableStateOf(false) }
 +    var modeMenu by remember(rule.id) { mutableStateOf(false) }
 +    var compareMenu by remember(rule.id) { mutableStateOf(false) }
-+    val cardBg = c.choicePillBg.copy(alpha = 0.55f).compositeOver(c.card)
 +    Column(
-+        // 不用 Modifier.clip：圆角背景用 shape 直接绘制，避免为每张元素卡创建独立裁剪层。
-+        // 预先与卡面底色合成为不透明色，滚动时不再做半透明混合。
-+        Modifier.fillMaxWidth().background(cardBg, RoundedCornerShape(16.dp))
++        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.choicePillBg.copy(alpha = 0.55f))
 +            .padding(12.dp),
 +        verticalArrangement = Arrangement.spacedBy(8.dp),
 +    ) {
@@ -3542,10 +3538,10 @@ index 0000000..895be79
 +}
 diff --git a/app/src/main/java/com/sheepskip/app/ui/pages/RuleCreatorPage.kt b/app/src/main/java/com/sheepskip/app/ui/pages/RuleCreatorPage.kt
 new file mode 100644
-index 0000000..e7d6671
+index 0000000..c2d8372
 --- /dev/null
 +++ b/app/src/main/java/com/sheepskip/app/ui/pages/RuleCreatorPage.kt
-@@ -0,0 +1,1316 @@
+@@ -0,0 +1,1291 @@
 +package com.sheepskip.app.ui.pages
 +
 +import android.widget.Toast
@@ -3594,18 +3590,15 @@ index 0000000..e7d6671
 +import androidx.compose.ui.Modifier
 +import androidx.compose.ui.draw.clip
 +import androidx.compose.ui.draw.drawBehind
-+import androidx.compose.ui.draw.drawWithCache
 +import androidx.compose.ui.geometry.CornerRadius
 +import androidx.compose.ui.geometry.Rect
 +import androidx.compose.ui.geometry.RoundRect
 +import androidx.compose.ui.graphics.Path
-+import androidx.compose.ui.graphics.compositeOver
 +import androidx.compose.ui.graphics.drawscope.Stroke
 +import androidx.compose.ui.graphics.drawscope.clipRect
 +import androidx.compose.ui.platform.LocalContext
 +import androidx.compose.ui.platform.LocalDensity
 +import androidx.compose.ui.text.font.FontWeight
-+import androidx.compose.ui.unit.Dp
 +import androidx.compose.ui.unit.dp
 +import androidx.compose.ui.unit.sp
 +import com.sheepskip.app.customrule.ActionConfig
@@ -3640,6 +3633,7 @@ index 0000000..e7d6671
 +import com.sheepskip.app.engine.SkipType
 +import com.sheepskip.app.priv.AutomationRuntime
 +import com.sheepskip.app.ui.ChoiceChip
++import com.sheepskip.app.ui.LSCard
 +import com.sheepskip.app.ui.LsAlertDialog
 +import com.sheepskip.app.ui.LSSwitch
 +import com.sheepskip.app.ui.SettingRow
@@ -4187,7 +4181,7 @@ index 0000000..e7d6671
 +                verticalArrangement = Arrangement.Top,
 +            ) {
 +                item {
-+                    EditorCard(Modifier.padding(bottom = LsSpace.card)) {
++                    LSCard(Modifier.padding(bottom = LsSpace.card)) {
 +                        DescriptionSection(
 +                            spec = spec, enabled = !saving && !loadingSnapshot,
 +                            onSpecChange = { spec = it },
@@ -4195,7 +4189,7 @@ index 0000000..e7d6671
 +                    }
 +                }
 +                item {
-+                    EditorCard(Modifier.padding(bottom = LsSpace.card)) {
++                    LSCard(Modifier.padding(bottom = LsSpace.card)) {
 +                        MatchWindowSection(
 +                            spec = spec, enabled = !saving && !loadingSnapshot,
 +                            onSpecChange = { spec = it },
@@ -4224,9 +4218,8 @@ index 0000000..e7d6671
 +                        }
 +                        if (spec.elements.isEmpty()) {
 +                            Column(
-+                                Modifier.fillMaxWidth()
-+                                    .background(c.choicePillBg.copy(alpha = 0.55f).compositeOver(c.card), RoundedCornerShape(16.dp))
-+                                    .padding(16.dp),
++                                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
++                                    .background(c.choicePillBg.copy(alpha = 0.55f)).padding(16.dp),
 +                            ) {
 +                                Text("还没有元素规则", color = c.textPrimary, fontSize = 14.sp)
 +                                Spacer(Modifier.padding(top = 4.dp))
@@ -4292,7 +4285,7 @@ index 0000000..e7d6671
 +                }
 +
 +                item {
-+                    EditorCard {
++                    LSCard {
 +                        FinalActionSection(
 +                            spec = spec, enabled = !saving && !loadingSnapshot,
 +                            onSpecChange = { spec = it },
@@ -4301,7 +4294,7 @@ index 0000000..e7d6671
 +                    }
 +                }
 +            }
-+            EditorCard(
++            LSCard(
 +                Modifier.padding(horizontal = LsSpace.page, vertical = LsSpace.listGap),
 +                padding = LsSpace.listGap,
 +            ) {
@@ -4548,35 +4541,6 @@ index 0000000..e7d6671
 +}
 +
 +@Composable
-+private fun EditorCard(
-+    modifier: Modifier = Modifier,
-+    padding: Dp = 16.dp,
-+    content: @Composable ColumnScope.() -> Unit,
-+) {
-+    val c = ls
-+    val radiusPx = with(LocalDensity.current) { 22.dp.toPx() }
-+    val strokeWidth = with(LocalDensity.current) { 1.dp.toPx() }
-+    Column(
-+        modifier = modifier
-+            .fillMaxWidth()
-+            // 编辑页专用实色卡片：drawWithCache 缓存 Path，无 clip/RenderEffect/半透明玻璃层，
-+            // 滚动时只重放已缓存的圆角矩形绘制命令，降低每帧 UI 线程录制开销。
-+            .drawWithCache {
-+                val corner = CornerRadius(radiusPx, radiusPx)
-+                val path = Path().apply {
-+                    addRoundRect(RoundRect(Rect(0f, 0f, size.width, size.height), corner, corner, corner, corner))
-+                }
-+                onDrawBehind {
-+                    drawPath(path, c.card)
-+                    drawPath(path, c.glassBorder, style = Stroke(strokeWidth))
-+                }
-+            }
-+            .padding(padding),
-+        content = content,
-+    )
-+}
-+
-+@Composable
 +private fun StepThreeCardSegment(
 +    first: Boolean,
 +    last: Boolean,
@@ -4586,13 +4550,22 @@ index 0000000..e7d6671
 +    val c = ls
 +    val density = LocalDensity.current
 +    val radius = 22.dp
-+    val strokeWidth = with(density) { 1.dp.toPx() }
++    val shape = RoundedCornerShape(
++        topStart = if (first) radius else 0.dp,
++        topEnd = if (first) radius else 0.dp,
++        bottomEnd = if (last) radius else 0.dp,
++        bottomStart = if (last) radius else 0.dp,
++    )
++    val blurEnabled = com.sheepskip.app.ui.UiCompatibility.blurEnabled(
++        android.os.Build.VERSION.SDK_INT, com.sheepskip.app.ui.LocalBlurEnabled.current,
++    )
++    val fill = if (blurEnabled) c.glassFill else com.sheepskip.app.ui.glassFallback()
 +    Column(
 +        modifier = modifier
 +            .fillMaxWidth()
-+            // 分段卡片同样改用 drawWithCache 缓存 Path + 实色卡面，不创建 clip 层；
-+            // 滚动时不再每帧 new Path/RoundRect 或做半透明合成。
-+            .drawWithCache {
++            .clip(shape)
++            .background(fill, shape)
++            .drawBehind {
 +                val r = with(density) { radius.toPx() }
 +                val corner = CornerRadius(r, r)
 +                val none = CornerRadius(0f, 0f)
@@ -4605,18 +4578,16 @@ index 0000000..e7d6671
 +                        bottomLeft = if (last) corner else none,
 +                    ))
 +                }
-+                onDrawBehind {
-+                    drawPath(path = path, color = c.card)
-+                    // 只描外轮廓：首段跳过底边、末段跳过顶边、中间段只留左右两条边，
-+                    // 这样多个 Lazy item 拼起来仍是一张连续的 ③ 规则配置卡片。
-+                    clipRect(
-+                        left = 0f,
-+                        top = if (first) 0f else strokeWidth / 2f,
-+                        right = size.width,
-+                        bottom = if (last) size.height else size.height - strokeWidth / 2f,
-+                    ) {
-+                        drawPath(path = path, color = c.glassBorder, style = Stroke(width = strokeWidth))
-+                    }
++                val strokeWidth = 1.dp.toPx()
++                // 只描外轮廓：首段跳过底边、末段跳过顶边、中间段只留左右两条边，
++                // 这样多个 Lazy item 拼起来仍是一张连续的 ③ 规则配置卡片。
++                clipRect(
++                    left = 0f,
++                    top = if (first) 0f else strokeWidth / 2f,
++                    right = size.width,
++                    bottom = if (last) size.height else size.height - strokeWidth / 2f,
++                ) {
++                    drawPath(path = path, color = c.glassBorder, style = Stroke(width = strokeWidth))
 +                }
 +            }
 +            .padding(
@@ -4829,7 +4800,7 @@ index 0000000..e7d6671
 +            }
 +        }
 +        Row(
-+            Modifier.fillMaxWidth().clickable(enabled = enabled) { advanced = !advanced }
++            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(enabled = enabled) { advanced = !advanced }
 +                .padding(vertical = 6.dp),
 +            verticalAlignment = Alignment.CenterVertically,
 +        ) {
@@ -7714,10 +7685,10 @@ index 0000000..5295b85
 +}
 diff --git a/app/src/test/java/com/sheepskip/app/ui/pages/RuleCreatorScrollPerformanceTest.kt b/app/src/test/java/com/sheepskip/app/ui/pages/RuleCreatorScrollPerformanceTest.kt
 new file mode 100644
-index 0000000..d546a71
+index 0000000..f3b92b2
 --- /dev/null
 +++ b/app/src/test/java/com/sheepskip/app/ui/pages/RuleCreatorScrollPerformanceTest.kt
-@@ -0,0 +1,48 @@
+@@ -0,0 +1,47 @@
 +package com.sheepskip.app.ui.pages
 +
 +import java.io.File
@@ -7754,16 +7725,15 @@ index 0000000..d546a71
 +        assertTrue(header.contains("if (glassBlur) Modifier.compatHazeSource(source) else Modifier"))
 +    }
 +
-+    @Test fun editorCardsAvoidClipLayersAndCacheDrawPaths() {
++    @Test fun editorKeepsPerCardGraphicsLayersForCheapScrolling() {
 +        val page = root.resolve("ui/pages/RuleCreatorPage.kt").readText()
 +        val elements = root.resolve("ui/pages/RuleCreatorElements.kt").readText()
-+        assertTrue(page.contains("private fun EditorCard("))
-+        assertTrue(page.contains("drawWithCache"))
++        assertTrue("其余步骤卡片继续使用 LSCard 的裁剪层缓存", page.contains("import com.sheepskip.app.ui.LSCard") && page.contains("LSCard {"))
 +        assertTrue(page.contains("private fun StepThreeCardSegment("))
-+        assertFalse("编辑页不再使用 LSCard 的裁剪/玻璃层", page.contains("LSCard {"))
-+        assertTrue(elements.contains("background(cardBg, RoundedCornerShape(16.dp))"))
-+        assertTrue(elements.contains(".compositeOver(c.card)"))
-+        assertFalse(elements.contains(".clip(RoundedCornerShape(16.dp)).background(c.choicePillBg.copy(alpha = 0.55f))"))
++        val segment = page.substringAfter("private fun StepThreeCardSegment(").substringBefore("@Composable\nprivate fun FinalActionSection(")
++        assertTrue("分段卡保留 clip(shape) 生成独立 GraphicsLayer，滚动时复用已录制的卡片层", segment.contains(".clip(shape)"))
++        assertFalse("不得再用无层的 EditorCard/drawWithCache 方案", page.contains("private fun EditorCard("))
++        assertTrue(elements.contains(".clip(RoundedCornerShape(16.dp)).background(c.choicePillBg.copy(alpha = 0.55f))"))
 +    }
 +}
 diff --git a/app/src/test/java/com/sheepskip/app/ui/pages/SnapshotPagerTest.kt b/app/src/test/java/com/sheepskip/app/ui/pages/SnapshotPagerTest.kt
@@ -7886,10 +7856,10 @@ index 0000000..019ad28
 +- 已知边界：像素类条件（范围/宽高）按快照像素编译，跨设备可能失配；草稿不进备份导出，重装/清数据会丢失；大模型自动化/性能指标以当前真机为准，未做低端机基准。
 diff --git a/docs/MODIFICATIONS.md b/docs/MODIFICATIONS.md
 new file mode 100644
-index 0000000..4dca34c
+index 0000000..ecaa5e5
 --- /dev/null
 +++ b/docs/MODIFICATIONS.md
-@@ -0,0 +1,998 @@
+@@ -0,0 +1,1012 @@
 +# SheepSkip 定制修改总说明（复现 / 随官方更新重打）
 +
 +> 适用基线：官方仓库 `https://github.com/Daoqingjun/SheepSkip`，版本 2.6.204，提交 `6cc0f13`（`main`）。
@@ -7897,7 +7867,7 @@ index 0000000..4dca34c
 +> 完整的统一补丁见 `docs/reapply/custom-modifications.patch`（相对上述基线提交生成）。
 +> **最终状态（2026-12-29 19:25 构建归档）**
 +> - 本地分支 `local/custom-modifications`（不 push），最新改动 R1–R47，按 R 编号分 commit 留档；回退用 `git reset --hard <sha>`。
-+> - Debug APK：41.93 MB，2026-12-30 10:00:38（含 R50 偏移点击 + R51/R52 滚动优化，本地未推送）；Release（R49/fork.2）：`app-release-unsigned.apk` 5.96 MB，本机 debug key 签名 `app-release-local-signed.apk` 5.98 MB（2026-12-30 09:17:44，证书 SHA-256 `92e6231a…fca17c`），Fork Release `v2.6.204-fork.2` 资产；设备 M098FE（Android 17 / SDK 37）。
++> - Debug APK：41.93 MB，2026-12-30 10:54:50（含 R50 偏移点击 + R51 分段懒加载 + R53 恢复层缓存；本地未推送，已安装到 360ebfc6 / M098FE 10:55:25）；Release（R49/fork.2）：`app-release-unsigned.apk` 5.96 MB，本机 debug key 签名 `app-release-local-signed.apk` 5.98 MB（2026-12-30 09:17:44，证书 SHA-256 `92e6231a…fca17c`），Fork Release `v2.6.204-fork.2` 资产；设备 M098FE（Android 17 / SDK 37）。
 +> - 单测：1532 项，仅既有 JDK 25 环境用例 `UpdateNetworkTest.manifestReadsRedirectedBodyAndRejectsHttpErrorsAndOversizedPayloads` 失败，5 跳过。
 +> - 统一补丁与留档脚本：`docs/reapply/custom-modifications.patch`、`apply-custom-modifications.ps1`、`regenerate-patch.ps1`、`verify-patch.ps1`、`build-release.ps1`；本次已重新生成并验证。
 +
@@ -7959,6 +7929,7 @@ index 0000000..4dca34c
 +| R50 | 最终操作新增「偏移点击」：快照两步选元素 + 点坐标，按元素中心与宽高计算偏移百分比，执行时取元素中心并点击偏移位置 | 新增 `ActionType.OFFSET_CLICK("偏移点击")` 与 `FinalAction.offsetXPercent/offsetYPercent`、`OffsetClickMath.offsetPercent`（快照点坐标 − 元素中心像素 ÷ 元素宽/高 × 100%）；创建页两步选点（`ViewerRequest.OffsetElement` 选元素 → `OffsetPoint` 同快照点坐标，点选时实时计算并保存偏移百分比，摘要展示 `目标 + X/Y 偏移%`）；编译为原生 `clickCenter` + `position.left = "width * (0.5 + ox/100)"`、`top = "height * (0.5 + oy/100)"`，运行时由 GKD `RulePositionCompilation` 按命中元素当前 `bounds` 计算；目标定位规则文本框、触摸方式/点击时长继续适用；校验缺元素/缺偏移/定位规则为空；新增 `OffsetClickTest` 3 项。按要求仅本地修改，未提交/推送 GitHub |
 +| R51 | 规则编辑页上下滑动又卡顿：第③步按连续卡片分段懒加载 | 根因：R49 为把元素规则放回「③ 规则配置」卡片内部，改回单 `item { LSCard { Column(全部 ElementRuleCard) } }`，所有卡片一次性组合/测量导致滚动卡顿。修复：新增 `StepThreeCardSegment(first,last)` 自绘每一段卡片背景/圆角/描边（首段圆角、中间段只描左右边、末段圆角，拼接成一张连续卡片）；`LazyColumn` 改为 `Arrangement.Top` + 各卡片/分段手动底部间距（16dp）；第③步头部分段 `item(key="creator-step3-header")` + 元素规则 `itemsIndexed(spec.elements, key="creator-step3-el:id")` 独立分段，每段内部 `key(rule.id)`；视觉上仍是一张「③ 规则配置」卡片内部，但只组合/测量可见卡片；保留 `glassBlur=false`；更新 `RuleCreatorScrollPerformanceTest` 断言；Debug 41.93 MB（09:35:39），全量 1531 项仅既有 JDK 25 失败。仅本地修改，未推送 GitHub |
 +| R52 | 编辑页滑动仍卡顿：削减每帧绘制/图层合成开销 | 诊断：仅把元素拆成 Lazy item 仍未解决，说明瓶颈在可视内容每帧 UI 线程绘制记录/图层合成而非仅测量。修复：① `RuleCreatorPage` 不再使用 `LSCard`（其 `clip` 圆角会为每张卡创建裁剪层 + 半透明 `glassFill` 合成），新增编辑页专用 `EditorCard`：实色 `c.card` + `drawWithCache` 缓存 Path 后 `onDrawBehind` 绘制圆角底与 `glassBorder` 描边，无 RenderEffect/裁剪层；② `StepThreeCardSegment` 改为 `drawWithCache` 缓存分段 Path（不再每帧 new Path/RoundRect），卡面改实色；③ `ElementRuleCard` 去掉内层 `Modifier.clip`，底色 `choicePillBg.copy(alpha=.55).compositeOver(c.card)` 预合成为不透明 `cardBg`；空态块、高级参数行同步去掉多余 clip；新增测试断言（`RuleCreatorScrollPerformanceTest` 3/3）。Debug 41.93 MB（10:00:38）；全量 1532 项仅既有 JDK 25 失败。仅本地提交，未推送 GitHub |
++| R53 | 编辑页卡顿根因确认：恢复每卡/每段的硬件 GraphicsLayer 缓存（撤回 R52 去层改动） | 真机对比：R46 流畅版本的元素规则是独立 `LSCard`，每个卡片带 `Modifier.clip(RoundedCornerShape)` → 独立 GraphicsLayer/RenderNode 缓存；滚动时只移动/复用已录制层，UI 线程无需重放内容。R49 合成单卡后丢失分段层与懒加载 → 卡；R51 恢复分段懒加载+clip 层；R52 误删 `clip` 改为无层 `EditorCard/drawWithCache`，导致可视表单每帧重新录制到根节点 → 仍卡。修复：`RuleCreatorPage.kt`/`RuleCreatorElements.kt` 回到 R51 实现（a7a6c58）：LSCard（带 clip 层）+ StepThreeCardSegment（`.clip(shape)` 独立层）+ `itemsIndexed` 懒加载；测试改为断言每卡/分段保留 `clip(shape)`。Debug 41.93 MB（10:54:50），已安装 10:55:25；1532 项仅既有 JDK 25 失败。仅本地提交，未推送 GitHub |
 +
 +**未改动**：`UpdateChecker` 对下载更新包的签名校验（提示「安装包签名不符」，与 R7 不是同一处）；手动「打开快照」入口；快照学习/录制主流程；旧自定义规则字段编辑逻辑（仅对 v2 构建规则加了互斥保护）。
 +
@@ -8250,6 +8221,19 @@ index 0000000..4dca34c
 +  3. `ElementRuleCard` 内卡去掉 `Modifier.clip(RoundedCornerShape(16.dp))`，改为 `.background(cardBg, RoundedCornerShape(16.dp))`；`cardBg = c.choicePillBg.copy(alpha = 0.55f).compositeOver(c.card)` 预先算成不透明色，绘制时不再做半透明混合。第③步空态块同法处理；高级参数行去掉无意义的 `clip`。
 +  4. 保留 R51 的连续卡片 + `itemsIndexed` 分段懒加载、`key(rule.id)` 复用、`glassBlur = false` 标题去模糊；没有改动其它页面视觉。
 +- **验证**：`RuleCreatorScrollPerformanceTest` 3/3 通过（新增断言：`EditorCard` + `drawWithCache`、编辑页不再含 `LSCard {`、元素卡使用合成后的 `cardBg` 且无内层 clip 背景写法）；全量 1532 项，仅既有 JDK 25 `UpdateNetworkTest` 失败，5 跳过；Debug APK 41.93 MB（2026-12-30 10:00:38）。按要求仅本地提交，未推送 GitHub。
++
++### 2.34 卡顿根因确认与修复：恢复每卡/每段硬件层缓存（R53）
++
++- **问题回顾**：用户确认「调整层级之前很流畅」，即 R46（`3e48cab`）流畅，而 R49 之后反复卡顿；R52 安装（用户设备 10:48，APK hash 与本地 10:00 构建一致）后仍卡。
++- **真机数据佐证**：安装 R52 后读取系统 `dumpsys gfxinfo com.sheepskip.app framestats`（只读，未操作屏幕）：Total frames=1364，Janky frames=23（1.69%），legacy janky 846（62%），90th=23ms、99th=150ms；`GPU HISTOGRAM` 多在 1–3ms 而 UI 阶段常 3–11ms（设备帧间隔 6.06ms，约 165Hz），说明瓶颈在 UI 线程的层/绘制记录，不在 GPU 像素填充。
++- **真正原因**：
++  - R46 流畅时：每条元素规则是独立 `itemsIndexed` Lazy item，且包在 `LSCard` 中；`LSCard` 的 `Modifier.clip(RoundedCornerShape)` 会给每张卡生成独立 **GraphicsLayer / RenderNode**，`ElementRuleCard` 子树录制进该层缓存。滚动时 LazyColumn 只改变层的位移/裁剪，UI 线程直接复用已录制层，所以表单控件再多也流畅。
++  - R49：把所有元素规则合成一张 `LSCard` 的单个 Lazy item → 既丢失分段懒加载，又丢失每元素独立层，整体测量+重绘 → 卡。
++  - R52：为「减层」把 `LSCard` 换成无 `clip` 的 `EditorCard + drawWithCache`，并去掉 `ElementRuleCard` 内层 `clip` → 每个可视表单节点每帧都重新录制到根 Canvas，虽然层少了但 UI 线程录制成本大幅上升 → 更卡。`drawWithCache` 只缓存 Path 对象，不等于缓存整个子树的绘制层。
++- **修复（R53）**：
++  - `RuleCreatorPage.kt`、`RuleCreatorElements.kt` 回退到 R51 提交 `a7a6c58` 的实现：`LSCard` 带 `.clip(shape)` 层、`StepThreeCardSegment` 带 `.clip(shape)` 独立层 + 圆角拼接、元素规则 `itemsIndexed` + `key(rule.id)` 懒加载、`glassBlur=false`；
++  - 测试 `RuleCreatorScrollPerformanceTest.editorKeepsPerCardGraphicsLayersForCheapScrolling` 断言 `LSCard`/`StepThreeCardSegment` 保留 `clip(shape)` 层，防止再次误删。
++- **验证**：全量 1532 项，仅既有 JDK 25 `UpdateNetworkTest` 失败，5 跳过；Debug APK 41.93 MB（2026-12-30 10:54:50），已通过 adb 安装到 M098FE（10:55:25）。按要求仅本地提交，未推送 GitHub。
 +### 2.2 默认名称与草稿（R2）
 +
 +- 新建规则页自动填名称「自定义规则N」：N 取最小未占用正整数，跨本机规则 `note` 与草稿名称去重（`CustomRuleSpecs.defaultRuleName` / `Store.nextCustomRuleName`）。

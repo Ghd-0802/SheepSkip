@@ -34,15 +34,14 @@ class RuleCreatorScrollPerformanceTest {
         assertTrue(header.contains("if (glassBlur) Modifier.compatHazeSource(source) else Modifier"))
     }
 
-    @Test fun editorCardsAvoidClipLayersAndCacheDrawPaths() {
+    @Test fun editorKeepsPerCardGraphicsLayersForCheapScrolling() {
         val page = root.resolve("ui/pages/RuleCreatorPage.kt").readText()
         val elements = root.resolve("ui/pages/RuleCreatorElements.kt").readText()
-        assertTrue(page.contains("private fun EditorCard("))
-        assertTrue(page.contains("drawWithCache"))
+        assertTrue("其余步骤卡片继续使用 LSCard 的裁剪层缓存", page.contains("import com.sheepskip.app.ui.LSCard") && page.contains("LSCard {"))
         assertTrue(page.contains("private fun StepThreeCardSegment("))
-        assertFalse("编辑页不再使用 LSCard 的裁剪/玻璃层", page.contains("LSCard {"))
-        assertTrue(elements.contains("background(cardBg, RoundedCornerShape(16.dp))"))
-        assertTrue(elements.contains(".compositeOver(c.card)"))
-        assertFalse(elements.contains(".clip(RoundedCornerShape(16.dp)).background(c.choicePillBg.copy(alpha = 0.55f))"))
+        val segment = page.substringAfter("private fun StepThreeCardSegment(").substringBefore("@Composable\nprivate fun FinalActionSection(")
+        assertTrue("分段卡保留 clip(shape) 生成独立 GraphicsLayer，滚动时复用已录制的卡片层", segment.contains(".clip(shape)"))
+        assertFalse("不得再用无层的 EditorCard/drawWithCache 方案", page.contains("private fun EditorCard("))
+        assertTrue(elements.contains(".clip(RoundedCornerShape(16.dp)).background(c.choicePillBg.copy(alpha = 0.55f))"))
     }
 }

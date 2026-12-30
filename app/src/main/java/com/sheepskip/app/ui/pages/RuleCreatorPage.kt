@@ -46,18 +46,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sheepskip.app.customrule.ActionConfig
@@ -92,6 +89,7 @@ import com.sheepskip.app.engine.RuleRepository
 import com.sheepskip.app.engine.SkipType
 import com.sheepskip.app.priv.AutomationRuntime
 import com.sheepskip.app.ui.ChoiceChip
+import com.sheepskip.app.ui.LSCard
 import com.sheepskip.app.ui.LsAlertDialog
 import com.sheepskip.app.ui.LSSwitch
 import com.sheepskip.app.ui.SettingRow
@@ -639,7 +637,7 @@ private fun RuleCreatorContent(
                 verticalArrangement = Arrangement.Top,
             ) {
                 item {
-                    EditorCard(Modifier.padding(bottom = LsSpace.card)) {
+                    LSCard(Modifier.padding(bottom = LsSpace.card)) {
                         DescriptionSection(
                             spec = spec, enabled = !saving && !loadingSnapshot,
                             onSpecChange = { spec = it },
@@ -647,7 +645,7 @@ private fun RuleCreatorContent(
                     }
                 }
                 item {
-                    EditorCard(Modifier.padding(bottom = LsSpace.card)) {
+                    LSCard(Modifier.padding(bottom = LsSpace.card)) {
                         MatchWindowSection(
                             spec = spec, enabled = !saving && !loadingSnapshot,
                             onSpecChange = { spec = it },
@@ -676,9 +674,8 @@ private fun RuleCreatorContent(
                         }
                         if (spec.elements.isEmpty()) {
                             Column(
-                                Modifier.fillMaxWidth()
-                                    .background(c.choicePillBg.copy(alpha = 0.55f).compositeOver(c.card), RoundedCornerShape(16.dp))
-                                    .padding(16.dp),
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                                    .background(c.choicePillBg.copy(alpha = 0.55f)).padding(16.dp),
                             ) {
                                 Text("还没有元素规则", color = c.textPrimary, fontSize = 14.sp)
                                 Spacer(Modifier.padding(top = 4.dp))
@@ -744,7 +741,7 @@ private fun RuleCreatorContent(
                 }
 
                 item {
-                    EditorCard {
+                    LSCard {
                         FinalActionSection(
                             spec = spec, enabled = !saving && !loadingSnapshot,
                             onSpecChange = { spec = it },
@@ -753,7 +750,7 @@ private fun RuleCreatorContent(
                     }
                 }
             }
-            EditorCard(
+            LSCard(
                 Modifier.padding(horizontal = LsSpace.page, vertical = LsSpace.listGap),
                 padding = LsSpace.listGap,
             ) {
@@ -1000,35 +997,6 @@ private fun MatchWindowSection(
 }
 
 @Composable
-private fun EditorCard(
-    modifier: Modifier = Modifier,
-    padding: Dp = 16.dp,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    val c = ls
-    val radiusPx = with(LocalDensity.current) { 22.dp.toPx() }
-    val strokeWidth = with(LocalDensity.current) { 1.dp.toPx() }
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            // 编辑页专用实色卡片：drawWithCache 缓存 Path，无 clip/RenderEffect/半透明玻璃层，
-            // 滚动时只重放已缓存的圆角矩形绘制命令，降低每帧 UI 线程录制开销。
-            .drawWithCache {
-                val corner = CornerRadius(radiusPx, radiusPx)
-                val path = Path().apply {
-                    addRoundRect(RoundRect(Rect(0f, 0f, size.width, size.height), corner, corner, corner, corner))
-                }
-                onDrawBehind {
-                    drawPath(path, c.card)
-                    drawPath(path, c.glassBorder, style = Stroke(strokeWidth))
-                }
-            }
-            .padding(padding),
-        content = content,
-    )
-}
-
-@Composable
 private fun StepThreeCardSegment(
     first: Boolean,
     last: Boolean,
@@ -1038,13 +1006,22 @@ private fun StepThreeCardSegment(
     val c = ls
     val density = LocalDensity.current
     val radius = 22.dp
-    val strokeWidth = with(density) { 1.dp.toPx() }
+    val shape = RoundedCornerShape(
+        topStart = if (first) radius else 0.dp,
+        topEnd = if (first) radius else 0.dp,
+        bottomEnd = if (last) radius else 0.dp,
+        bottomStart = if (last) radius else 0.dp,
+    )
+    val blurEnabled = com.sheepskip.app.ui.UiCompatibility.blurEnabled(
+        android.os.Build.VERSION.SDK_INT, com.sheepskip.app.ui.LocalBlurEnabled.current,
+    )
+    val fill = if (blurEnabled) c.glassFill else com.sheepskip.app.ui.glassFallback()
     Column(
         modifier = modifier
             .fillMaxWidth()
-            // 分段卡片同样改用 drawWithCache 缓存 Path + 实色卡面，不创建 clip 层；
-            // 滚动时不再每帧 new Path/RoundRect 或做半透明合成。
-            .drawWithCache {
+            .clip(shape)
+            .background(fill, shape)
+            .drawBehind {
                 val r = with(density) { radius.toPx() }
                 val corner = CornerRadius(r, r)
                 val none = CornerRadius(0f, 0f)
@@ -1057,18 +1034,16 @@ private fun StepThreeCardSegment(
                         bottomLeft = if (last) corner else none,
                     ))
                 }
-                onDrawBehind {
-                    drawPath(path = path, color = c.card)
-                    // 只描外轮廓：首段跳过底边、末段跳过顶边、中间段只留左右两条边，
-                    // 这样多个 Lazy item 拼起来仍是一张连续的 ③ 规则配置卡片。
-                    clipRect(
-                        left = 0f,
-                        top = if (first) 0f else strokeWidth / 2f,
-                        right = size.width,
-                        bottom = if (last) size.height else size.height - strokeWidth / 2f,
-                    ) {
-                        drawPath(path = path, color = c.glassBorder, style = Stroke(width = strokeWidth))
-                    }
+                val strokeWidth = 1.dp.toPx()
+                // 只描外轮廓：首段跳过底边、末段跳过顶边、中间段只留左右两条边，
+                // 这样多个 Lazy item 拼起来仍是一张连续的 ③ 规则配置卡片。
+                clipRect(
+                    left = 0f,
+                    top = if (first) 0f else strokeWidth / 2f,
+                    right = size.width,
+                    bottom = if (last) size.height else size.height - strokeWidth / 2f,
+                ) {
+                    drawPath(path = path, color = c.glassBorder, style = Stroke(width = strokeWidth))
                 }
             }
             .padding(
@@ -1281,7 +1256,7 @@ private fun FinalActionSection(
             }
         }
         Row(
-            Modifier.fillMaxWidth().clickable(enabled = enabled) { advanced = !advanced }
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(enabled = enabled) { advanced = !advanced }
                 .padding(vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

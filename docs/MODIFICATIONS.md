@@ -5,7 +5,7 @@
 > 完整的统一补丁见 `docs/reapply/custom-modifications.patch`（相对上述基线提交生成）。
 > **最终状态（2026-12-29 19:25 构建归档）**
 > - 本地分支 `local/custom-modifications`（不 push），最新改动 R1–R47，按 R 编号分 commit 留档；回退用 `git reset --hard <sha>`。
-> - Debug APK：41.93 MB，2026-12-30 10:00:38（含 R50 偏移点击 + R51/R52 滚动优化，本地未推送）；Release（R49/fork.2）：`app-release-unsigned.apk` 5.96 MB，本机 debug key 签名 `app-release-local-signed.apk` 5.98 MB（2026-12-30 09:17:44，证书 SHA-256 `92e6231a…fca17c`），Fork Release `v2.6.204-fork.2` 资产；设备 M098FE（Android 17 / SDK 37）。
+> - Debug APK：41.93 MB，2026-12-30 10:54:50（含 R50 偏移点击 + R51 分段懒加载 + R53 恢复层缓存；本地未推送，已安装到 360ebfc6 / M098FE 10:55:25）；Release（R49/fork.2）：`app-release-unsigned.apk` 5.96 MB，本机 debug key 签名 `app-release-local-signed.apk` 5.98 MB（2026-12-30 09:17:44，证书 SHA-256 `92e6231a…fca17c`），Fork Release `v2.6.204-fork.2` 资产；设备 M098FE（Android 17 / SDK 37）。
 > - 单测：1532 项，仅既有 JDK 25 环境用例 `UpdateNetworkTest.manifestReadsRedirectedBodyAndRejectsHttpErrorsAndOversizedPayloads` 失败，5 跳过。
 > - 统一补丁与留档脚本：`docs/reapply/custom-modifications.patch`、`apply-custom-modifications.ps1`、`regenerate-patch.ps1`、`verify-patch.ps1`、`build-release.ps1`；本次已重新生成并验证。
 
@@ -67,6 +67,7 @@
 | R50 | 最终操作新增「偏移点击」：快照两步选元素 + 点坐标，按元素中心与宽高计算偏移百分比，执行时取元素中心并点击偏移位置 | 新增 `ActionType.OFFSET_CLICK("偏移点击")` 与 `FinalAction.offsetXPercent/offsetYPercent`、`OffsetClickMath.offsetPercent`（快照点坐标 − 元素中心像素 ÷ 元素宽/高 × 100%）；创建页两步选点（`ViewerRequest.OffsetElement` 选元素 → `OffsetPoint` 同快照点坐标，点选时实时计算并保存偏移百分比，摘要展示 `目标 + X/Y 偏移%`）；编译为原生 `clickCenter` + `position.left = "width * (0.5 + ox/100)"`、`top = "height * (0.5 + oy/100)"`，运行时由 GKD `RulePositionCompilation` 按命中元素当前 `bounds` 计算；目标定位规则文本框、触摸方式/点击时长继续适用；校验缺元素/缺偏移/定位规则为空；新增 `OffsetClickTest` 3 项。按要求仅本地修改，未提交/推送 GitHub |
 | R51 | 规则编辑页上下滑动又卡顿：第③步按连续卡片分段懒加载 | 根因：R49 为把元素规则放回「③ 规则配置」卡片内部，改回单 `item { LSCard { Column(全部 ElementRuleCard) } }`，所有卡片一次性组合/测量导致滚动卡顿。修复：新增 `StepThreeCardSegment(first,last)` 自绘每一段卡片背景/圆角/描边（首段圆角、中间段只描左右边、末段圆角，拼接成一张连续卡片）；`LazyColumn` 改为 `Arrangement.Top` + 各卡片/分段手动底部间距（16dp）；第③步头部分段 `item(key="creator-step3-header")` + 元素规则 `itemsIndexed(spec.elements, key="creator-step3-el:id")` 独立分段，每段内部 `key(rule.id)`；视觉上仍是一张「③ 规则配置」卡片内部，但只组合/测量可见卡片；保留 `glassBlur=false`；更新 `RuleCreatorScrollPerformanceTest` 断言；Debug 41.93 MB（09:35:39），全量 1531 项仅既有 JDK 25 失败。仅本地修改，未推送 GitHub |
 | R52 | 编辑页滑动仍卡顿：削减每帧绘制/图层合成开销 | 诊断：仅把元素拆成 Lazy item 仍未解决，说明瓶颈在可视内容每帧 UI 线程绘制记录/图层合成而非仅测量。修复：① `RuleCreatorPage` 不再使用 `LSCard`（其 `clip` 圆角会为每张卡创建裁剪层 + 半透明 `glassFill` 合成），新增编辑页专用 `EditorCard`：实色 `c.card` + `drawWithCache` 缓存 Path 后 `onDrawBehind` 绘制圆角底与 `glassBorder` 描边，无 RenderEffect/裁剪层；② `StepThreeCardSegment` 改为 `drawWithCache` 缓存分段 Path（不再每帧 new Path/RoundRect），卡面改实色；③ `ElementRuleCard` 去掉内层 `Modifier.clip`，底色 `choicePillBg.copy(alpha=.55).compositeOver(c.card)` 预合成为不透明 `cardBg`；空态块、高级参数行同步去掉多余 clip；新增测试断言（`RuleCreatorScrollPerformanceTest` 3/3）。Debug 41.93 MB（10:00:38）；全量 1532 项仅既有 JDK 25 失败。仅本地提交，未推送 GitHub |
+| R53 | 编辑页卡顿根因确认：恢复每卡/每段的硬件 GraphicsLayer 缓存（撤回 R52 去层改动） | 真机对比：R46 流畅版本的元素规则是独立 `LSCard`，每个卡片带 `Modifier.clip(RoundedCornerShape)` → 独立 GraphicsLayer/RenderNode 缓存；滚动时只移动/复用已录制层，UI 线程无需重放内容。R49 合成单卡后丢失分段层与懒加载 → 卡；R51 恢复分段懒加载+clip 层；R52 误删 `clip` 改为无层 `EditorCard/drawWithCache`，导致可视表单每帧重新录制到根节点 → 仍卡。修复：`RuleCreatorPage.kt`/`RuleCreatorElements.kt` 回到 R51 实现（a7a6c58）：LSCard（带 clip 层）+ StepThreeCardSegment（`.clip(shape)` 独立层）+ `itemsIndexed` 懒加载；测试改为断言每卡/分段保留 `clip(shape)`。Debug 41.93 MB（10:54:50），已安装 10:55:25；1532 项仅既有 JDK 25 失败。仅本地提交，未推送 GitHub |
 
 **未改动**：`UpdateChecker` 对下载更新包的签名校验（提示「安装包签名不符」，与 R7 不是同一处）；手动「打开快照」入口；快照学习/录制主流程；旧自定义规则字段编辑逻辑（仅对 v2 构建规则加了互斥保护）。
 
@@ -358,6 +359,19 @@ ow >= displayPageAt、无 fragment 缓存、无 ngine.post）。
   3. `ElementRuleCard` 内卡去掉 `Modifier.clip(RoundedCornerShape(16.dp))`，改为 `.background(cardBg, RoundedCornerShape(16.dp))`；`cardBg = c.choicePillBg.copy(alpha = 0.55f).compositeOver(c.card)` 预先算成不透明色，绘制时不再做半透明混合。第③步空态块同法处理；高级参数行去掉无意义的 `clip`。
   4. 保留 R51 的连续卡片 + `itemsIndexed` 分段懒加载、`key(rule.id)` 复用、`glassBlur = false` 标题去模糊；没有改动其它页面视觉。
 - **验证**：`RuleCreatorScrollPerformanceTest` 3/3 通过（新增断言：`EditorCard` + `drawWithCache`、编辑页不再含 `LSCard {`、元素卡使用合成后的 `cardBg` 且无内层 clip 背景写法）；全量 1532 项，仅既有 JDK 25 `UpdateNetworkTest` 失败，5 跳过；Debug APK 41.93 MB（2026-12-30 10:00:38）。按要求仅本地提交，未推送 GitHub。
+
+### 2.34 卡顿根因确认与修复：恢复每卡/每段硬件层缓存（R53）
+
+- **问题回顾**：用户确认「调整层级之前很流畅」，即 R46（`3e48cab`）流畅，而 R49 之后反复卡顿；R52 安装（用户设备 10:48，APK hash 与本地 10:00 构建一致）后仍卡。
+- **真机数据佐证**：安装 R52 后读取系统 `dumpsys gfxinfo com.sheepskip.app framestats`（只读，未操作屏幕）：Total frames=1364，Janky frames=23（1.69%），legacy janky 846（62%），90th=23ms、99th=150ms；`GPU HISTOGRAM` 多在 1–3ms 而 UI 阶段常 3–11ms（设备帧间隔 6.06ms，约 165Hz），说明瓶颈在 UI 线程的层/绘制记录，不在 GPU 像素填充。
+- **真正原因**：
+  - R46 流畅时：每条元素规则是独立 `itemsIndexed` Lazy item，且包在 `LSCard` 中；`LSCard` 的 `Modifier.clip(RoundedCornerShape)` 会给每张卡生成独立 **GraphicsLayer / RenderNode**，`ElementRuleCard` 子树录制进该层缓存。滚动时 LazyColumn 只改变层的位移/裁剪，UI 线程直接复用已录制层，所以表单控件再多也流畅。
+  - R49：把所有元素规则合成一张 `LSCard` 的单个 Lazy item → 既丢失分段懒加载，又丢失每元素独立层，整体测量+重绘 → 卡。
+  - R52：为「减层」把 `LSCard` 换成无 `clip` 的 `EditorCard + drawWithCache`，并去掉 `ElementRuleCard` 内层 `clip` → 每个可视表单节点每帧都重新录制到根 Canvas，虽然层少了但 UI 线程录制成本大幅上升 → 更卡。`drawWithCache` 只缓存 Path 对象，不等于缓存整个子树的绘制层。
+- **修复（R53）**：
+  - `RuleCreatorPage.kt`、`RuleCreatorElements.kt` 回退到 R51 提交 `a7a6c58` 的实现：`LSCard` 带 `.clip(shape)` 层、`StepThreeCardSegment` 带 `.clip(shape)` 独立层 + 圆角拼接、元素规则 `itemsIndexed` + `key(rule.id)` 懒加载、`glassBlur=false`；
+  - 测试 `RuleCreatorScrollPerformanceTest.editorKeepsPerCardGraphicsLayersForCheapScrolling` 断言 `LSCard`/`StepThreeCardSegment` 保留 `clip(shape)` 层，防止再次误删。
+- **验证**：全量 1532 项，仅既有 JDK 25 `UpdateNetworkTest` 失败，5 跳过；Debug APK 41.93 MB（2026-12-30 10:54:50），已通过 adb 安装到 M098FE（10:55:25）。按要求仅本地提交，未推送 GitHub。
 ### 2.2 默认名称与草稿（R2）
 
 - 新建规则页自动填名称「自定义规则N」：N 取最小未占用正整数，跨本机规则 `note` 与草稿名称去重（`CustomRuleSpecs.defaultRuleName` / `Store.nextCustomRuleName`）。

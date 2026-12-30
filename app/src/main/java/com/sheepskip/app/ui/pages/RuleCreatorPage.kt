@@ -50,6 +50,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.platform.LocalContext
@@ -674,8 +675,9 @@ private fun RuleCreatorContent(
                         }
                         if (spec.elements.isEmpty()) {
                             Column(
-                                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
-                                    .background(c.choicePillBg.copy(alpha = 0.55f)).padding(16.dp),
+                                Modifier.fillMaxWidth()
+                                    .background(c.choicePillBg.copy(alpha = 0.55f).compositeOver(c.card), RoundedCornerShape(16.dp))
+                                    .padding(16.dp),
                             ) {
                                 Text("还没有元素规则", color = c.textPrimary, fontSize = 14.sp)
                                 Spacer(Modifier.padding(top = 4.dp))
@@ -1256,7 +1258,7 @@ private fun FinalActionSection(
             }
         }
         Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(enabled = enabled) { advanced = !advanced }
+            Modifier.fillMaxWidth().clickable(enabled = enabled) { advanced = !advanced }
                 .padding(vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

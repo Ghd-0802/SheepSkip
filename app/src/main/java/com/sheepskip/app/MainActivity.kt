@@ -685,6 +685,11 @@ private fun MainScreenContent(
          */
         // 应用页在搜索框下方注册同一个正文源，避免把输入框本身采样进顶栏。
         val appsTab = tab == 1
+        // 只有主标签页（悬浮导航 + 主页折叠标题）才消费 contentHaze；子页有自己的
+        // SubpageHeader HazeState，不应再给整页挂一层 contentHaze 采集节点。
+        val mainPage = addRulePkg == null && !showLearning && detailApp == null && !showCustom && !showRuleCreator && !showSources && !showSplashLabels && !showReleaseNotes && !showAiAssistant &&
+            !showCompanionScope && !showScopedService && !showDiagnostics && !showHomeFaq &&
+            statementKind == null && !settingsNestedPage
         Box(
             /*
              * 不再 .statusBarsPadding()：内容要能滚进状态栏区域
@@ -694,7 +699,7 @@ private fun MainScreenContent(
              */
             Modifier
                 .fillMaxSize()
-                .then(if (appsTab) Modifier else Modifier.compatHazeSource(contentHaze))
+                .then(if (appsTab || !mainPage) Modifier else Modifier.compatHazeSource(contentHaze))
                 .background(MaterialTheme.colorScheme.background),
             contentAlignment = Alignment.TopCenter
         ) {
@@ -848,9 +853,6 @@ private fun MainScreenContent(
             }
         }
 
-        val mainPage = addRulePkg == null && !showLearning && detailApp == null && !showCustom && !showRuleCreator && !showSources && !showSplashLabels && !showReleaseNotes && !showAiAssistant &&
-            !showCompanionScope && !showScopedService && !showDiagnostics && !showHomeFaq &&
-            statementKind == null && !settingsNestedPage
         if (mainPage) {
             FloatingNavBar(
                 tabs = tabs,

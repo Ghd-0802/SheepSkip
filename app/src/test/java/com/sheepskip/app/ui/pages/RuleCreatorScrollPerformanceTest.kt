@@ -42,6 +42,8 @@ class RuleCreatorScrollPerformanceTest {
         val segment = page.substringAfter("private fun StepThreeCardSegment(").substringBefore("@Composable\nprivate fun FinalActionSection(")
         assertTrue("分段卡保留 clip(shape) 生成独立 GraphicsLayer，滚动时复用已录制的卡片层", segment.contains(".clip(shape)"))
         assertFalse("不得再用无层的 EditorCard/drawWithCache 方案", page.contains("private fun EditorCard("))
-        assertTrue(elements.contains(".clip(RoundedCornerShape(16.dp)).background(c.choicePillBg.copy(alpha = 0.55f))"))
+        assertTrue("内层卡片用预合成不透明底色且不再嵌套 clip 层", elements.contains("background(cardBg, RoundedCornerShape(16.dp))"))
+        assertTrue(elements.contains(".compositeOver(c.card)"))
+        assertFalse(elements.contains(".clip(RoundedCornerShape(16.dp)).background("))
     }
 }

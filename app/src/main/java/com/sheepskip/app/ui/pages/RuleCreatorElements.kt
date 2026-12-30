@@ -35,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -80,8 +81,11 @@ internal fun ElementRuleCard(
     var editingName by remember(rule.id) { mutableStateOf(false) }
     var modeMenu by remember(rule.id) { mutableStateOf(false) }
     var compareMenu by remember(rule.id) { mutableStateOf(false) }
+    // 外层 ③ 规则配置分段已有独立 clip 层缓存整张卡片；内层不再嵌套额外的 clip 层，
+    // 底色预先合成为不透明色，减少层合成与半透明混合。
+    val cardBg = c.choicePillBg.copy(alpha = 0.55f).compositeOver(c.card)
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.choicePillBg.copy(alpha = 0.55f))
+        Modifier.fillMaxWidth().background(cardBg, RoundedCornerShape(16.dp))
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -118,7 +122,7 @@ internal fun ElementRuleCard(
         }
         Box {
             Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                Modifier.fillMaxWidth()
                     .clickable(enabled = enabled) { modeMenu = true }.padding(horizontal = 10.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -158,7 +162,7 @@ internal fun ElementRuleCard(
                     Text("规则", color = c.textSecondary, fontSize = 12.sp)
                     Box {
                         Row(
-                            Modifier.clip(RoundedCornerShape(12.dp))
+                            Modifier
                                 .clickable(enabled = enabled) { compareMenu = true }
                                 .padding(horizontal = 8.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,

@@ -5,7 +5,7 @@
 > 完整的统一补丁见 `docs/reapply/custom-modifications.patch`（相对上述基线提交生成）。
 > **最终状态（2026-12-29 19:25 构建归档）**
 > - 本地分支 `local/custom-modifications`（不 push），最新改动 R1–R47，按 R 编号分 commit 留档；回退用 `git reset --hard <sha>`。
-> - Debug APK：41.93 MB，2026-12-30 10:54:50（含 R50 偏移点击 + R51 分段懒加载 + R53 恢复层缓存；本地未推送，已安装到 360ebfc6 / M098FE 10:55:25）；Release（R49/fork.2）：`app-release-unsigned.apk` 5.96 MB，本机 debug key 签名 `app-release-local-signed.apk` 5.98 MB（2026-12-30 09:17:44，证书 SHA-256 `92e6231a…fca17c`），Fork Release `v2.6.204-fork.2` 资产；设备 M098FE（Android 17 / SDK 37）。
+> - Debug APK：41.93 MB，2026-12-30 11:19:07（含 R50 偏移点击 + R51 分段懒加载 + R53 层缓存 + R54 去嵌套层/去子页 Haze 源；本地未推送，已安装到 360ebfc6 / M098FE 11:19:42）；Release（R49/fork.2）：`app-release-unsigned.apk` 5.96 MB，本机 debug key 签名 `app-release-local-signed.apk` 5.98 MB（2026-12-30 09:17:44，证书 SHA-256 `92e6231a…fca17c`），Fork Release `v2.6.204-fork.2` 资产；设备 M098FE（Android 17 / SDK 37）。
 > - 单测：1532 项，仅既有 JDK 25 环境用例 `UpdateNetworkTest.manifestReadsRedirectedBodyAndRejectsHttpErrorsAndOversizedPayloads` 失败，5 跳过。
 > - 统一补丁与留档脚本：`docs/reapply/custom-modifications.patch`、`apply-custom-modifications.ps1`、`regenerate-patch.ps1`、`verify-patch.ps1`、`build-release.ps1`；本次已重新生成并验证。
 
@@ -68,6 +68,7 @@
 | R51 | 规则编辑页上下滑动又卡顿：第③步按连续卡片分段懒加载 | 根因：R49 为把元素规则放回「③ 规则配置」卡片内部，改回单 `item { LSCard { Column(全部 ElementRuleCard) } }`，所有卡片一次性组合/测量导致滚动卡顿。修复：新增 `StepThreeCardSegment(first,last)` 自绘每一段卡片背景/圆角/描边（首段圆角、中间段只描左右边、末段圆角，拼接成一张连续卡片）；`LazyColumn` 改为 `Arrangement.Top` + 各卡片/分段手动底部间距（16dp）；第③步头部分段 `item(key="creator-step3-header")` + 元素规则 `itemsIndexed(spec.elements, key="creator-step3-el:id")` 独立分段，每段内部 `key(rule.id)`；视觉上仍是一张「③ 规则配置」卡片内部，但只组合/测量可见卡片；保留 `glassBlur=false`；更新 `RuleCreatorScrollPerformanceTest` 断言；Debug 41.93 MB（09:35:39），全量 1531 项仅既有 JDK 25 失败。仅本地修改，未推送 GitHub |
 | R52 | 编辑页滑动仍卡顿：削减每帧绘制/图层合成开销 | 诊断：仅把元素拆成 Lazy item 仍未解决，说明瓶颈在可视内容每帧 UI 线程绘制记录/图层合成而非仅测量。修复：① `RuleCreatorPage` 不再使用 `LSCard`（其 `clip` 圆角会为每张卡创建裁剪层 + 半透明 `glassFill` 合成），新增编辑页专用 `EditorCard`：实色 `c.card` + `drawWithCache` 缓存 Path 后 `onDrawBehind` 绘制圆角底与 `glassBorder` 描边，无 RenderEffect/裁剪层；② `StepThreeCardSegment` 改为 `drawWithCache` 缓存分段 Path（不再每帧 new Path/RoundRect），卡面改实色；③ `ElementRuleCard` 去掉内层 `Modifier.clip`，底色 `choicePillBg.copy(alpha=.55).compositeOver(c.card)` 预合成为不透明 `cardBg`；空态块、高级参数行同步去掉多余 clip；新增测试断言（`RuleCreatorScrollPerformanceTest` 3/3）。Debug 41.93 MB（10:00:38）；全量 1532 项仅既有 JDK 25 失败。仅本地提交，未推送 GitHub |
 | R53 | 编辑页卡顿根因确认：恢复每卡/每段的硬件 GraphicsLayer 缓存（撤回 R52 去层改动） | 真机对比：R46 流畅版本的元素规则是独立 `LSCard`，每个卡片带 `Modifier.clip(RoundedCornerShape)` → 独立 GraphicsLayer/RenderNode 缓存；滚动时只移动/复用已录制层，UI 线程无需重放内容。R49 合成单卡后丢失分段层与懒加载 → 卡；R51 恢复分段懒加载+clip 层；R52 误删 `clip` 改为无层 `EditorCard/drawWithCache`，导致可视表单每帧重新录制到根节点 → 仍卡。修复：`RuleCreatorPage.kt`/`RuleCreatorElements.kt` 回到 R51 实现（a7a6c58）：LSCard（带 clip 层）+ StepThreeCardSegment（`.clip(shape)` 独立层）+ `itemsIndexed` 懒加载；测试改为断言每卡/分段保留 `clip(shape)`。Debug 41.93 MB（10:54:50），已安装 10:55:25；1532 项仅既有 JDK 25 失败。仅本地提交，未推送 GitHub |
+| R54 | 快速滑动仍掉帧：保留外层层缓存的同时去掉内层嵌套 clip 与子页 Haze 源 | 依据 R53 安装后的真机 `framestats`：稳态帧 UI 阶段约 3.9ms、整帧 8–10ms（设备 165Hz/6.06ms 帧间隔），每次快速滑动的帧都略超预算并偶发 20–80ms 尖峰；瓶颈为根层 UI 录制/合成及子页面未消费的 contentHaze 采集。修复：① 保留 `LSCard` / `StepThreeCardSegment` 的外层 `.clip(shape)` GraphicsLayer，去除 `ElementRuleCard` 内层 `.clip(RoundedCornerShape(16.dp))` 与点击行 clip，内卡底色用 `choicePillBg.copy(.55).compositeOver(c.card)` 预合成不透明色；② 第③步空态块/高级参数行同步去内层 clip；③ `MainActivity` 仅在 `mainPage` 时给内容挂 `compatHazeSource(contentHaze)`，子页面（规则编辑页）不再挂载无消费者的 hazeSource 节点；测试更新断言外层层缓存保留且内层无嵌套 clip。Debug 41.93 MB（11:19:07），已安装 11:19:42；1532 项仅既有 JDK 25 失败。仅本地提交，未推送 GitHub |
 
 **未改动**：`UpdateChecker` 对下载更新包的签名校验（提示「安装包签名不符」，与 R7 不是同一处）；手动「打开快照」入口；快照学习/录制主流程；旧自定义规则字段编辑逻辑（仅对 v2 构建规则加了互斥保护）。
 
@@ -372,6 +373,16 @@ ow >= displayPageAt、无 fragment 缓存、无 ngine.post）。
   - `RuleCreatorPage.kt`、`RuleCreatorElements.kt` 回退到 R51 提交 `a7a6c58` 的实现：`LSCard` 带 `.clip(shape)` 层、`StepThreeCardSegment` 带 `.clip(shape)` 独立层 + 圆角拼接、元素规则 `itemsIndexed` + `key(rule.id)` 懒加载、`glassBlur=false`；
   - 测试 `RuleCreatorScrollPerformanceTest.editorKeepsPerCardGraphicsLayersForCheapScrolling` 断言 `LSCard`/`StepThreeCardSegment` 保留 `clip(shape)` 层，防止再次误删。
 - **验证**：全量 1532 项，仅既有 JDK 25 `UpdateNetworkTest` 失败，5 跳过；Debug APK 41.93 MB（2026-12-30 10:54:50），已通过 adb 安装到 M098FE（10:55:25）。按要求仅本地提交，未推送 GitHub。
+
+### 2.35 保留外层层缓存 + 去内层嵌套层 / 子页 Haze 源（R54）
+
+- **R53 安装后真机读取 `framestats`（只读）**：稳态滚动帧 UI 阶段约 3.9ms、整帧 8–10ms；设备 165Hz 帧间隔 6.06ms，因此每次快速滑动稳定掉帧；同时偶发 20–80ms 尖峰（新 item 进入视口时的组合/测量）。瓶颈是 UI 线程录制/合成，GPU HISTOGRAM 多数 1–3ms。
+- **改动**：
+  1. **外层层缓存保留**：`LSCard` 与 `StepThreeCardSegment` 的 `Modifier.clip(shape)` 保持不动（每张步骤卡/分段仍是独立 GraphicsLayer，滚动复用已录制 RenderNode）。
+  2. **去内层嵌套 clip**：`RuleCreatorElements.ElementRuleCard` 去掉 `Modifier.clip(RoundedCornerShape(16.dp))` 与两个可点击行的 `.clip(RoundedCornerShape(12.dp))`，底色改为 `cardBg = choicePillBg.copy(alpha=.55).compositeOver(c.card)` 的不透明背景；`RuleCreatorPage` 第③步空态块同样用预合成不透明色、高级参数行去 clip。内层不再新增层，减少合成开销。
+  3. **子页不挂 contentHaze**：`MainActivity` 把 `mainPage` 计算移到页面容器前，内容 Box 仅在 `appsTab || !mainPage` 时应用 `compatHazeSource(contentHaze)`；规则编辑等子页面隐藏了底部浮动导航与主页折叠标题，contentHaze 无消费者，不再挂载 HazeSourceNode/预绘制监听链路，使用子页自己的 SubpageHeader（且 `glassBlur=false`）。
+  4. 保留 R51/R53 的 `itemsIndexed` 分段懒加载、`key(rule.id)`、`glassBlur=false`。
+- **验证**：`RuleCreatorScrollPerformanceTest` 3/3（外层 `LSCard`/`.clip(shape)` 保留，内层 `cardBg` 无嵌套 clip）；全量 1532 项，仅既有 JDK 25 `UpdateNetworkTest` 失败，5 跳过；Debug APK 41.93 MB（2026-12-30 11:19:07），已 adb 安装 M098FE（11:19:42）。按要求仅本地提交，未推送 GitHub。
 ### 2.2 默认名称与草稿（R2）
 
 - 新建规则页自动填名称「自定义规则N」：N 取最小未占用正整数，跨本机规则 `note` 与草稿名称去重（`CustomRuleSpecs.defaultRuleName` / `Store.nextCustomRuleName`）。

@@ -3,8 +3,8 @@
   &nbsp;&nbsp;
   <img src="docs/images/setting.jpg" width="240" alt="羊跳跳设置页">
 </p>
-
-<h1 align="center">羊跳跳 · SheepSkip</h1>
+<h1 align="center">羊跳跳-克隆仓库-重写自定义规则功能</h1>
+<h2 align="center">羊跳跳 · SheepSkip</h2>
 
 <p align="center"><b>开屏广告，一跳即走</b></p>
 
